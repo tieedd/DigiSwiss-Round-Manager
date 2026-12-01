@@ -6,6 +6,7 @@ import {
   chunkBatchItems,
   computeTournamentChanges,
   formatAuditDiffSummary,
+  getDeckCountChangeWarning,
   getEditableFieldsForStatus,
   getTodayDateString,
   validateTournamentFormInput,
@@ -227,4 +228,95 @@ test('PEMECAHAN BATCH: chunkBatchItems memecah operasi maksimal 400 per batch', 
   assert.equal(chunks850[2].length, 50);
   assert.equal(chunks850[0][0], 'part_0');
   assert.equal(chunks850[2][49], 'part_849');
+});
+
+test('EDIT LIGA DECK COUNT: dapat diubah saat registration, terkunci saat running/finished, dan dipertahankan saat duplikat', () => {
+  const regLeaguePerms = getEditableFieldsForStatus('registration', 'league');
+  assert.equal(regLeaguePerms.canEditDeckCount, true);
+  assert.equal(regLeaguePerms.isDeckCountLocked, false);
+  assert.equal(regLeaguePerms.deckCountLockReason, null);
+
+  for (const status of ['running', 'finished']) {
+    const perms = getEditableFieldsForStatus(status, 'league');
+    assert.equal(perms.canEditDeckCount, false);
+    assert.equal(perms.isDeckCountLocked, true);
+    assert.ok(perms.deckCountLockReason && perms.deckCountLockReason.length > 0);
+  }
+
+  // Liga lama tanpa field deckCount dianggap 2 deck; ubah menjadi 1 saat registration
+  const legacyLeague = {
+    name: 'Jakarta League',
+    date: '2026-11-20',
+    location: 'Jakarta',
+    format: 'BO3',
+    type: 'league',
+    season: { number: 2, month: 11, year: 2026 },
+    status: 'registration',
+  };
+  const changeTo1 = computeTournamentChanges(legacyLeague, {
+    name: 'Jakarta League',
+    date: '2026-11-20',
+    location: 'Jakarta',
+    format: 'BO3',
+    type: 'league',
+    deckCount: 1,
+    season: { number: 2, month: 11, year: 2026 },
+  });
+  assert.equal(changeTo1.valid, true);
+  assert.equal(changeTo1.hasChanges, true);
+  assert.equal(changeTo1.updates.deckCount, 1);
+  assert.ok(changeTo1.changes.some((c) => c.field === 'deckCount' && c.oldValue === '2 Deck' && c.newValue === '1 Deck'));
+
+  // Saat running, upaya mengubah deckCount diabaikan
+  const runningChange = computeTournamentChanges(
+    { ...legacyLeague, status: 'running', deckCount: 1 },
+    {
+      name: 'Jakarta League',
+      date: '2026-11-20',
+      location: 'Jakarta',
+      format: 'BO3',
+      type: 'league',
+      deckCount: 2,
+      season: { number: 2, month: 11, year: 2026 },
+    }
+  );
+  assert.equal(runningChange.valid, true);
+  assert.equal(runningChange.hasChanges, false);
+  assert.equal(runningChange.updates.deckCount, undefined);
+
+  // Duplikat liga 1 deck mempertahankan deckCount = 1
+  const dupDraft = buildDuplicateTournamentDraft(
+    { ...legacyLeague, deckCount: 1 },
+    '2026-12-01'
+  );
+  assert.equal(dupDraft.deckCount, 1);
+  const dupPayload = buildDuplicateTournamentPayload(dupDraft, { uid: 'org1', name: 'Org 1' }, { id: 'new_lg', createdAt: 100 });
+  assert.equal(dupPayload.deckCount, 1);
+
+  // Saat pendaftaran ditutup tapi status masih 'registration', ubah deckCount tetap diperbolehkan & memakai peringatan yang sama
+  const closedRegLeague = {
+    ...legacyLeague,
+    status: 'registration',
+    registrationClosed: true,
+  };
+  const closedRegPlan = computeTournamentChanges(closedRegLeague, {
+    name: 'Jakarta League',
+    date: '2026-11-20',
+    location: 'Jakarta',
+    format: 'BO3',
+    type: 'league',
+    deckCount: 1,
+    season: { number: 2, month: 11, year: 2026 },
+  });
+  assert.equal(closedRegPlan.valid, true);
+  assert.equal(closedRegPlan.updates.deckCount, 1);
+  assert.match(
+    getDeckCountChangeWarning(1, 2, true) || '',
+    /hanya Deck 1 yang digunakan tanpa menghapus data tersimpan/i
+  );
+  assert.match(
+    getDeckCountChangeWarning(2, 1, true) || '',
+    /melengkapi Deck 2 sebelum liga dimulai/i
+  );
+  assert.equal(getDeckCountChangeWarning(1, 2, false), null);
 });

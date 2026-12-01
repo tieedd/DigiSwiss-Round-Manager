@@ -68,6 +68,17 @@ service cloud.firestore {
         );
     }
 
+    function isValidLeagueDeckEntry(d) {
+      return d is map &&
+        d.name is string &&
+        d.name.size() >= 1 &&
+        d.name.size() <= 40 &&
+        d.colors is list &&
+        d.colors.size() >= 1 &&
+        d.colors.size() <= 7 &&
+        d.colors.hasOnly(['Merah', 'Biru', 'Kuning', 'Hijau', 'Hitam', 'Ungu', 'Putih']);
+    }
+
     function isValidNotifPrefs(prefs) {
       return prefs is map &&
         prefs.keys().hasOnly(['enabled', 'announcements', 'rounds', 'scores', 'registration']) &&
@@ -199,10 +210,16 @@ service cloud.firestore {
       allow create: if isOrganizer() &&
         request.resource.data.organizerId == request.auth.uid &&
         request.resource.data.status == 'registration' &&
-        request.resource.data.format in ['BO1', 'BO3'];
+        request.resource.data.format in ['BO1', 'BO3'] &&
+        (!('deckCount' in request.resource.data) || request.resource.data.deckCount in [1, 2]);
 
       // Pembaruan: Organizer pemilik turnamen boleh mengubah status atau data turnamennya; Admin juga boleh
-      allow update: if isCurrentUserActive() && (
+      allow update: if isCurrentUserActive() &&
+        (!('deckCount' in request.resource.data) || request.resource.data.deckCount in [1, 2]) &&
+        (
+          request.resource.data.get('deckCount', 2) == resource.data.get('deckCount', 2) ||
+          resource.data.status == 'registration'
+        ) && (
         (resource.data.organizerId == request.auth.uid && request.resource.data.organizerId == resource.data.organizerId) ||
         isAdmin()
       );
@@ -309,21 +326,16 @@ service cloud.firestore {
 
         allow create: if isCurrentUserActive() &&
           request.resource.data.decks is list &&
-          request.resource.data.decks.size() == 2 &&
-          request.resource.data.decks[0].name is string &&
-          request.resource.data.decks[0].name.size() >= 1 &&
-          request.resource.data.decks[0].name.size() <= 40 &&
-          request.resource.data.decks[0].colors is list &&
-          request.resource.data.decks[0].colors.size() >= 1 &&
-          request.resource.data.decks[0].colors.size() <= 7 &&
-          request.resource.data.decks[0].colors.hasOnly(['Merah', 'Biru', 'Kuning', 'Hijau', 'Hitam', 'Ungu', 'Putih']) &&
-          request.resource.data.decks[1].name is string &&
-          request.resource.data.decks[1].name.size() >= 1 &&
-          request.resource.data.decks[1].name.size() <= 40 &&
-          request.resource.data.decks[1].colors is list &&
-          request.resource.data.decks[1].colors.size() >= 1 &&
-          request.resource.data.decks[1].colors.size() <= 7 &&
-          request.resource.data.decks[1].colors.hasOnly(['Merah', 'Biru', 'Kuning', 'Hijau', 'Hitam', 'Ungu', 'Putih']) &&
+          request.resource.data.decks.size() in [1, 2] &&
+          request.resource.data.decks.size() == get(/databases/$(database)/documents/tournaments/$(tid)).data.get('deckCount', 2) &&
+          isValidLeagueDeckEntry(request.resource.data.decks[0]) &&
+          (
+            request.resource.data.decks.size() == 1 ||
+            (
+              request.resource.data.decks.size() == 2 &&
+              isValidLeagueDeckEntry(request.resource.data.decks[1])
+            )
+          ) &&
           request.resource.data.revealedTo is list &&
           (
             (
@@ -338,21 +350,16 @@ service cloud.firestore {
 
         allow update: if isCurrentUserActive() &&
           request.resource.data.decks is list &&
-          request.resource.data.decks.size() == 2 &&
-          request.resource.data.decks[0].name is string &&
-          request.resource.data.decks[0].name.size() >= 1 &&
-          request.resource.data.decks[0].name.size() <= 40 &&
-          request.resource.data.decks[0].colors is list &&
-          request.resource.data.decks[0].colors.size() >= 1 &&
-          request.resource.data.decks[0].colors.size() <= 7 &&
-          request.resource.data.decks[0].colors.hasOnly(['Merah', 'Biru', 'Kuning', 'Hijau', 'Hitam', 'Ungu', 'Putih']) &&
-          request.resource.data.decks[1].name is string &&
-          request.resource.data.decks[1].name.size() >= 1 &&
-          request.resource.data.decks[1].name.size() <= 40 &&
-          request.resource.data.decks[1].colors is list &&
-          request.resource.data.decks[1].colors.size() >= 1 &&
-          request.resource.data.decks[1].colors.size() <= 7 &&
-          request.resource.data.decks[1].colors.hasOnly(['Merah', 'Biru', 'Kuning', 'Hijau', 'Hitam', 'Ungu', 'Putih']) &&
+          request.resource.data.decks.size() in [1, 2] &&
+          request.resource.data.decks.size() == get(/databases/$(database)/documents/tournaments/$(tid)).data.get('deckCount', 2) &&
+          isValidLeagueDeckEntry(request.resource.data.decks[0]) &&
+          (
+            request.resource.data.decks.size() == 1 ||
+            (
+              request.resource.data.decks.size() == 2 &&
+              isValidLeagueDeckEntry(request.resource.data.decks[1])
+            )
+          ) &&
           request.resource.data.revealedTo is list &&
           (
             (
@@ -444,10 +451,18 @@ service cloud.firestore {
                 request.resource.data.diff(resource.data).affectedKeys().hasOnly(['p1Score', 'p2Score', 'games', 'status', 'reportedBy', 'updatedAt']) &&
                 (
                   (
-                    resource.data.get('p1Decks', null) == null &&
+                    (
+                      resource.data.get('p1Decks', null) == null ||
+                      (
+                        resource.data.get('p1Decks', null) is list &&
+                        resource.data.p1Decks.size() == 1
+                      )
+                    ) &&
                     !('games' in request.resource.data)
                   ) ||
                   (
+                    resource.data.get('p1Decks', null) is list &&
+                    resource.data.p1Decks.size() == 2 &&
                     ('games' in request.resource.data) &&
                     isValidLeagueMatchGames(request.resource.data.games, request.resource.data.p1Score, request.resource.data.p2Score)
                   )

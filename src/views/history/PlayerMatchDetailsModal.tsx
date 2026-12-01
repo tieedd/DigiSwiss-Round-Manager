@@ -169,7 +169,9 @@ export const PlayerMatchDetailsModal: React.FC<PlayerMatchDetailsModalProps> = (
             <div className="flex flex-col gap-1.5 pt-1 border-t border-dark-border/60 text-caption">
               <div className="flex items-center gap-1.5 text-dark-muted">
                 <Layers size={14} className="text-accent flex-shrink-0" />
-                <span>2 Deck Liga:</span>
+                <span>
+                  {participation.decks?.length === 1 ? 'Deck Liga:' : '2 Deck Liga:'}
+                </span>
               </div>
               <LeagueDecksChips
                 decks={participation.decks}

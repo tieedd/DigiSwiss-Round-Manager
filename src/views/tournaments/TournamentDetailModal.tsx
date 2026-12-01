@@ -5,6 +5,7 @@ import {
   PlayerStatus,
   LeaguePlayerDecks,
   LeagueDeckEntry,
+  LeagueDeckCount,
 } from '../../types';
 import { useAuth } from '../../context/AuthContext';
 import { Card } from '../../components/common/Card';
@@ -82,8 +83,13 @@ import {
   isLeagueTournament,
 } from '../../utils/seasonLogic';
 import {
-  hasValidTwoLeagueDecks,
-  validateLeagueStartRequirements,
+  buildMissingDecksReminderText,
+  describeIncompleteDecks,
+  getLeagueDeckCount,
+  getLeagueStartBlockers,
+  getPlayersWithIncompleteLeagueDecks,
+  hasValidLeagueDecks,
+  normalizeDecksForMode,
 } from '../../utils/leagueDeckLogic';
 import { executeLinkManualPlayerToAccount } from '../../services/playerLinkService';
 import {
@@ -209,7 +215,7 @@ export const TournamentDetailModal: React.FC<TournamentDetailModalProps> = ({
     useState<PlayerActionConfirmRequest | null>(null);
   const [playerActionConfirmLoading, setPlayerActionConfirmLoading] = useState(false);
 
-  const { success: showToastSuccess, info: showToastInfo } = useToast();
+  const { success: showToastSuccess, info: showToastInfo, error: showToastError } = useToast();
 
   // Edit & Duplicate Tournament sheets
   const [editSheetOpen, setEditSheetOpen] = useState(false);
@@ -246,7 +252,8 @@ export const TournamentDetailModal: React.FC<TournamentDetailModalProps> = ({
     playerId: string;
     playerName: string;
     playerUid: string | null;
-    initialDecks?: [LeagueDeckEntry, LeagueDeckEntry] | null;
+    deckCount?: LeagueDeckCount;
+    initialDecks?: ReadonlyArray<LeagueDeckEntry> | null;
     isOrganizerMode: boolean;
     allowSkip: boolean;
   } | null>(null);
@@ -638,19 +645,35 @@ export const TournamentDetailModal: React.FC<TournamentDetailModalProps> = ({
   };
 
   const isLeague = isLeagueTournament(tournament);
+  const leagueDeckCount = getLeagueDeckCount(tournament);
+  const hasFilledLeagueDecks =
+    isLeague &&
+    Array.from(leagueDecksMap.values()).some(
+      (docItem) =>
+        Array.isArray(docItem?.decks) &&
+        docItem.decks.some((entry) => Boolean(entry?.name?.trim()))
+    );
   const minParticipantsToStart = getMinParticipantsToStart(tournament);
-  const leagueStartValidation = isLeague
-    ? validateLeagueStartRequirements(players, leagueDecksMap)
+  const incompleteLeaguePlayers = isLeague
+    ? getPlayersWithIncompleteLeagueDecks(players, leagueDecksMap, leagueDeckCount)
+    : [];
+  const leagueStartBlockers = isLeague
+    ? getLeagueStartBlockers(players, leagueDecksMap, leagueDeckCount)
     : null;
+  const leagueStartValidation = leagueStartBlockers;
   const canStartTournament = isLeague
-    ? Boolean(leagueStartValidation?.canStart) && !loadingLeagueDecks
+    ? Boolean(leagueStartBlockers?.canStart) && !loadingLeagueDecks
     : acceptedPlayers.length >= minParticipantsToStart;
 
-  // Organizer: Start Tournament (dengan preflight check akun waiting, nama ganda, & kelengkapan 2 deck liga)
+  // Organizer: Start Tournament (dengan preflight check akun waiting, nama ganda, & kelengkapan deck liga)
   const handleOpenStartTournament = () => {
     if (isLeague) {
       if (loadingLeagueDecks) {
-        alert('Sedang memeriksa kelengkapan 2 deck peserta...');
+        alert(
+          leagueDeckCount === 1
+            ? 'Sedang memeriksa kelengkapan deck peserta...'
+            : 'Sedang memeriksa kelengkapan 2 deck peserta...'
+        );
         return;
       }
       if (leagueStartValidation && !leagueStartValidation.canStart) {
@@ -794,6 +817,11 @@ export const TournamentDetailModal: React.FC<TournamentDetailModalProps> = ({
                 <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-accent/10 text-accent border border-accent/20">
                   {tournament.format}
                 </span>
+                {isLeague && (
+                  <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-dark-surface border border-dark-border text-dark-muted">
+                    {leagueDeckCount} Deck
+                  </span>
+                )}
               </div>
               <LeagueSeasonBadge tournament={tournament} className="mt-1" />
               <p className="text-caption text-dark-muted mt-0.5">
@@ -1023,7 +1051,11 @@ export const TournamentDetailModal: React.FC<TournamentDetailModalProps> = ({
               </div>
               {isRegistration ? (
                 <Button
-                  variant={hasValidTwoLeagueDecks(myLeagueDecks) ? 'secondary' : 'primary'}
+                  variant={
+                    hasValidLeagueDecks(myLeagueDecks, leagueDeckCount)
+                      ? 'secondary'
+                      : 'primary'
+                  }
                   className="!min-h-[30px] !px-2.5 !text-[11px]"
                   onClick={() =>
                     setLeagueDeckModalTarget({
@@ -1036,6 +1068,7 @@ export const TournamentDetailModal: React.FC<TournamentDetailModalProps> = ({
                         userProfile?.username ||
                         'Pemain',
                       playerUid: currentUser.uid,
+                      deckCount: leagueDeckCount,
                       initialDecks: myLeagueDecks?.decks || null,
                       isOrganizerMode: false,
                       allowSkip: false,
@@ -1043,7 +1076,11 @@ export const TournamentDetailModal: React.FC<TournamentDetailModalProps> = ({
                   }
                   icon={<Pencil size={12} />}
                 >
-                  {hasValidTwoLeagueDecks(myLeagueDecks) ? 'Edit Deck' : 'Isi 2 Deck'}
+                  {hasValidLeagueDecks(myLeagueDecks, leagueDeckCount)
+                    ? 'Edit Deck'
+                    : leagueDeckCount === 1
+                    ? 'Isi Deck'
+                    : 'Isi 2 Deck'}
                 </Button>
               ) : (
                 <span className="inline-flex items-center gap-1 text-[10px] font-mono px-2 py-0.5 rounded bg-dark-surface-high text-dark-muted border border-dark-border">
@@ -1055,9 +1092,13 @@ export const TournamentDetailModal: React.FC<TournamentDetailModalProps> = ({
 
             {loadingMyLeagueDecks ? (
               <p className="text-caption text-dark-muted">Memuat data deck Anda...</p>
-            ) : hasValidTwoLeagueDecks(myLeagueDecks) && myLeagueDecks ? (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                {myLeagueDecks.decks.map((d, i) => (
+            ) : hasValidLeagueDecks(myLeagueDecks, leagueDeckCount) && myLeagueDecks ? (
+              <div
+                className={`grid grid-cols-1 ${
+                  leagueDeckCount === 2 ? 'sm:grid-cols-2' : ''
+                } gap-2`}
+              >
+                {normalizeDecksForMode(myLeagueDecks.decks, leagueDeckCount).map((d, i) => (
                   <div
                     key={i}
                     className="p-2.5 rounded-btn bg-dark-surface-high border border-dark-border flex flex-col gap-1"
@@ -1077,7 +1118,11 @@ export const TournamentDetailModal: React.FC<TournamentDetailModalProps> = ({
                 <AlertTriangle size={15} className="flex-shrink-0 mt-0.5" />
                 <span>
                   {isRegistration
-                    ? 'Anda wajib mengisi 2 deck berbeda sebelum Turnamen Liga dimulai. Deck Anda tersembunyi dari pemain lain.'
+                    ? leagueDeckCount === 1
+                      ? 'Anda wajib mengisi 1 deck sebelum Turnamen Liga dimulai. Deck Anda tersembunyi dari pemain lain.'
+                      : 'Anda wajib mengisi 2 deck berbeda sebelum Turnamen Liga dimulai. Deck Anda tersembunyi dari pemain lain.'
+                    : leagueDeckCount === 1
+                    ? 'Anda belum mengisi data deck. Hubungi organizer jika diperlukan pembaruan.'
                     : 'Anda belum mengisi data 2 deck. Hubungi organizer jika diperlukan pembaruan.'}
                 </span>
               </div>
@@ -1169,6 +1214,122 @@ export const TournamentDetailModal: React.FC<TournamentDetailModalProps> = ({
           </div>
         )}
 
+        {/* Kartu Kelengkapan Deck Liga (Organizer / Admin) */}
+        {isLeague && canManageTournament && isRegistration && (
+          <Card variant="surface" className="flex flex-col gap-2.5 border-dark-border">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div className="flex items-center gap-2 min-w-0">
+                <Layers size={16} className="text-accent flex-shrink-0" />
+                <span className="text-body font-semibold text-dark-text">
+                  Kelengkapan Deck
+                </span>
+              </div>
+              <StatusBadge
+                label={
+                  loadingLeagueDecks
+                    ? 'Memuat...'
+                    : `${Math.max(0, acceptedPlayers.length - incompleteLeaguePlayers.length)}/${acceptedPlayers.length} Lengkap (${leagueDeckCount} Deck)`
+                }
+                variant={
+                  loadingLeagueDecks
+                    ? 'neutral'
+                    : acceptedPlayers.length > 0 && incompleteLeaguePlayers.length === 0
+                    ? 'green'
+                    : incompleteLeaguePlayers.length > 0
+                    ? 'yellow'
+                    : 'neutral'
+                }
+              />
+            </div>
+
+            {loadingLeagueDecks ? (
+              <p className="text-caption text-dark-muted">
+                Memeriksa kelengkapan {leagueDeckCount} deck peserta...
+              </p>
+            ) : acceptedPlayers.length === 0 ? (
+              <p className="text-caption text-dark-muted">
+                Belum ada peserta accepted untuk diperiksa kelengkapan deck-nya.
+              </p>
+            ) : incompleteLeaguePlayers.length === 0 ? (
+              <div className="p-2.5 rounded-btn bg-status-green/10 border border-status-green/30 text-caption text-status-green flex items-center gap-2">
+                <CheckCircle2 size={15} className="flex-shrink-0" />
+                <span>
+                  Semua peserta accepted sudah melengkapi {leagueDeckCount} deck (nama dan warna).
+                </span>
+              </div>
+            ) : (
+              <div className="flex flex-col gap-2">
+                <p className="text-[11px] text-status-yellow font-medium">
+                  Belum melengkapi {leagueDeckCount} deck (nama dan warna) — {incompleteLeaguePlayers.length} peserta:
+                </p>
+                <div className="flex flex-col gap-1.5 max-h-48 overflow-y-auto">
+                  {incompleteLeaguePlayers.map((p) => {
+                    const pDoc = leagueDecksMap.get(p.id);
+                    const desc = describeIncompleteDecks(pDoc, leagueDeckCount);
+                    return (
+                      <div
+                        key={p.id}
+                        className="p-2 rounded-btn bg-dark-surface-high border border-dark-border flex items-center justify-between gap-2 text-caption"
+                      >
+                        <div className="min-w-0">
+                          <span className="font-medium text-dark-text block truncate">
+                            {p.name}
+                          </span>
+                          <span className="text-[11px] text-status-yellow block truncate">
+                            {desc.summary}
+                          </span>
+                        </div>
+                        <Button
+                          variant="secondary"
+                          className="!min-h-[28px] !px-2 !text-[11px] flex-shrink-0"
+                          onClick={() =>
+                            setLeagueDeckModalTarget({
+                              tournamentId: tournament.id,
+                              tournamentName: tournament.name,
+                              playerId: p.id,
+                              playerName: p.name,
+                              playerUid: p.uid || null,
+                              deckCount: leagueDeckCount,
+                              initialDecks: pDoc?.decks || null,
+                              isOrganizerMode: true,
+                              allowSkip: false,
+                            })
+                          }
+                        >
+                          Isi Deck
+                        </Button>
+                      </div>
+                    );
+                  })}
+                </div>
+                <Button
+                  variant="secondary"
+                  fullWidth
+                  className="!min-h-[34px] !text-[11px]"
+                  onClick={async () => {
+                    const reminderText = buildMissingDecksReminderText({
+                      tournamentName: tournament.name,
+                      seasonLabel: formatSeasonLabel(tournament.season),
+                      players,
+                      deckDocs: leagueDecksMap,
+                      deckCount: leagueDeckCount,
+                    });
+                    const res = await copyTextNative(reminderText);
+                    if (res.ok) {
+                      showToastSuccess('Pengingat kelengkapan deck berhasil disalin.');
+                    } else {
+                      showToastError('Gagal menyalin pengingat deck.');
+                    }
+                  }}
+                  icon={<Copy size={13} />}
+                >
+                  Salin Pengingat Deck
+                </Button>
+              </div>
+            )}
+          </Card>
+        )}
+
         {/* Daftar Peserta Accepted */}
         <div className="flex flex-col gap-2">
           <div className="flex items-center justify-between px-1">
@@ -1212,8 +1373,8 @@ export const TournamentDetailModal: React.FC<TournamentDetailModalProps> = ({
             <div className="flex flex-col gap-1.5">
               {acceptedPlayers.map((p, idx) => {
                 const playerDeckDoc = isLeague ? leagueDecksMap.get(p.id) : undefined;
-                const playerHasTwoDecks =
-                  isLeague && hasValidTwoLeagueDecks(playerDeckDoc);
+                const playerHasValidDecks =
+                  isLeague && hasValidLeagueDecks(playerDeckDoc, leagueDeckCount);
 
                 return (
                   <Card
@@ -1240,7 +1401,7 @@ export const TournamentDetailModal: React.FC<TournamentDetailModalProps> = ({
                       </div>
 
                       <div className="flex items-center gap-1.5 flex-shrink-0 flex-wrap justify-end">
-                        {/* Organizer / Admin di Turnamen Liga: Isi / Edit 2 Deck peserta kapan saja */}
+                        {/* Organizer / Admin di Turnamen Liga: Isi / Edit Deck peserta kapan saja */}
                         {isLeague && canManageTournament && (
                           <Button
                             variant="secondary"
@@ -1252,6 +1413,7 @@ export const TournamentDetailModal: React.FC<TournamentDetailModalProps> = ({
                                 playerId: p.id,
                                 playerName: p.name,
                                 playerUid: p.uid || null,
+                                deckCount: leagueDeckCount,
                                 initialDecks: playerDeckDoc?.decks || null,
                                 isOrganizerMode: true,
                                 allowSkip: false,
@@ -1259,7 +1421,7 @@ export const TournamentDetailModal: React.FC<TournamentDetailModalProps> = ({
                             }
                             icon={<Layers size={12} />}
                           >
-                            {playerHasTwoDecks ? 'Edit Deck' : 'Isi Deck'}
+                            {playerHasValidDecks ? 'Edit Deck' : 'Isi Deck'}
                           </Button>
                         )}
 
@@ -1316,9 +1478,12 @@ export const TournamentDetailModal: React.FC<TournamentDetailModalProps> = ({
                           <span className="text-[11px] text-dark-muted">
                             Memuat data deck...
                           </span>
-                        ) : playerHasTwoDecks && playerDeckDoc ? (
+                        ) : playerHasValidDecks && playerDeckDoc ? (
                           <div className="flex flex-col gap-1">
-                            {playerDeckDoc.decks.map((d, dIdx) => (
+                            {normalizeDecksForMode(
+                              playerDeckDoc.decks,
+                              leagueDeckCount
+                            ).map((d, dIdx) => (
                               <div
                                 key={dIdx}
                                 className="flex items-center justify-between gap-2 text-[11px]"
@@ -1379,10 +1544,17 @@ export const TournamentDetailModal: React.FC<TournamentDetailModalProps> = ({
               Mulai Turnamen ({acceptedPlayers.length} Peserta)
             </Button>
             {isLeague ? (
-              leagueStartValidation && !leagueStartValidation.canStart ? (
-                <div className="mt-2 p-2.5 rounded-btn bg-status-yellow/10 border border-status-yellow/30 text-[11px] text-status-yellow flex items-start gap-2">
-                  <AlertTriangle size={14} className="flex-shrink-0 mt-0.5" />
-                  <span>{leagueStartValidation.errorMessage}</span>
+              leagueStartBlockers && !leagueStartBlockers.canStart ? (
+                <div className="mt-2 flex flex-col gap-1.5">
+                  {leagueStartBlockers.blockers.map((blocker) => (
+                    <div
+                      key={blocker.code}
+                      className="p-2.5 rounded-btn bg-status-yellow/10 border border-status-yellow/30 text-[11px] text-status-yellow flex items-start gap-2"
+                    >
+                      <AlertTriangle size={14} className="flex-shrink-0 mt-0.5" />
+                      <span>{blocker.message}</span>
+                    </div>
+                  ))}
                 </div>
               ) : null
             ) : (
@@ -1987,6 +2159,7 @@ export const TournamentDetailModal: React.FC<TournamentDetailModalProps> = ({
           organizerId={tournament.organizerId}
           existingTournaments={formOrganizerLeagues}
           sourceTournament={tournament}
+          hasFilledLeagueDecks={hasFilledLeagueDecks}
           isLoading={editLoading}
           errorMessage={editError}
           zIndexClass="z-[60]"
@@ -2041,6 +2214,7 @@ export const TournamentDetailModal: React.FC<TournamentDetailModalProps> = ({
               playerName:
                 userProfile?.displayName || userProfile?.username || 'Pemain',
               playerUid: currentUser.uid,
+              deckCount: getLeagueDeckCount(joinedTournament),
               initialDecks: null,
               isOrganizerMode: false,
               allowSkip: true,
@@ -2049,7 +2223,7 @@ export const TournamentDetailModal: React.FC<TournamentDetailModalProps> = ({
         />
       )}
 
-      {/* Modal Pengisian / Edit 2 Deck Liga */}
+      {/* Modal Pengisian / Edit Deck Liga */}
       {leagueDeckModalTarget && currentUser && (
         <LeagueDeckModal
           isOpen={Boolean(leagueDeckModalTarget)}
@@ -2059,6 +2233,7 @@ export const TournamentDetailModal: React.FC<TournamentDetailModalProps> = ({
           playerId={leagueDeckModalTarget.playerId}
           playerName={leagueDeckModalTarget.playerName}
           playerUid={leagueDeckModalTarget.playerUid}
+          deckCount={leagueDeckModalTarget.deckCount ?? leagueDeckCount}
           initialDecks={leagueDeckModalTarget.initialDecks}
           isOrganizerMode={leagueDeckModalTarget.isOrganizerMode}
           allowSkip={leagueDeckModalTarget.allowSkip}
@@ -2087,7 +2262,9 @@ export const TournamentDetailModal: React.FC<TournamentDetailModalProps> = ({
       <ConfirmSheet
         isOpen={cancelLeagueConfirmOpen}
         title="Batalkan Pendaftaran Liga?"
-        message={`Batalkan pendaftaran Anda dari ${tournament.name}? Data 2 deck liga Anda untuk turnamen ini juga akan dihapus.`}
+        message={`Batalkan pendaftaran Anda dari ${tournament.name}? Data ${
+          leagueDeckCount === 1 ? 'deck' : '2 deck'
+        } liga Anda untuk turnamen ini juga akan dihapus.`}
         confirmLabel="Ya, Batalkan"
         cancelLabel="Batal"
         variant="danger"

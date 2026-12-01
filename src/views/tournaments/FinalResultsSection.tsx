@@ -34,7 +34,11 @@ import {
   formatSeasonLabel,
   isLeagueTournament
 } from '../../utils/seasonLogic';
-import { hasValidParticipationTwoDecks } from '../../utils/leagueFinalDecksLogic';
+import {
+  getLeagueDeckCount,
+  normalizeDecksForMode
+} from '../../utils/leagueDeckLogic';
+import { hasValidParticipationDecks } from '../../utils/leagueFinalDecksLogic';
 import {
   formatFinalRecordBreakdown,
   needsLeagueFinalRecordRecalc
@@ -111,6 +115,7 @@ export const FinalResultsSection: React.FC<FinalResultsSectionProps> = ({
   }, [tournament.id, tournament.finalized]);
 
   const isLeague = isLeagueTournament(tournament);
+  const leagueDeckCount = getLeagueDeckCount(tournament);
   const canManageLeague = isOrganizer || userProfile?.role === 'admin';
   const seasonLabel = formatSeasonLabel(tournament.season);
 
@@ -131,7 +136,7 @@ export const FinalResultsSection: React.FC<FinalResultsSectionProps> = ({
       if (isLeague && result.missingDeckPlayers.length > 0) {
         showToastError(
           'Finalisasi selesai dengan catatan',
-          `${result.missingDeckPlayers.length} peserta belum memiliki 2 deck: ${result.missingDeckPlayers.join(', ')}`
+          `${result.missingDeckPlayers.length} peserta belum memiliki ${leagueDeckCount} deck: ${result.missingDeckPlayers.join(', ')}`
         );
       } else {
         showToastSuccess('Finalisasi berhasil', `Hasil resmi untuk ${result.count} peserta telah disimpan.`);
@@ -190,13 +195,17 @@ export const FinalResultsSection: React.FC<FinalResultsSectionProps> = ({
         partsSummary.push(`${recalculatedCount} rekor final (Swiss + Top Cut) dihitung ulang`);
       }
       if (syncedCount > 0) {
-        partsSummary.push(`${syncedCount} partisipasi diperbarui dengan 2 deck pendaftaran`);
+        partsSummary.push(
+          `${syncedCount} partisipasi diperbarui dengan ${
+            leagueDeckCount === 1 ? 'deck pendaftaran' : '2 deck pendaftaran'
+          }`
+        );
       }
 
       if (partsSummary.length > 0) {
         const extra =
           missingPlayers.length > 0
-            ? ` (${missingPlayers.length} peserta belum punya 2 deck di pendaftaran: ${missingPlayers.join(', ')})`
+            ? ` (${missingPlayers.length} peserta belum punya ${leagueDeckCount} deck di pendaftaran: ${missingPlayers.join(', ')})`
             : '';
         showToastSuccess(
           doRecordRecalc && !doDeckSync ? 'Rekor final diperbarui' : 'Sinkronisasi berhasil',
@@ -205,7 +214,7 @@ export const FinalResultsSection: React.FC<FinalResultsSectionProps> = ({
       } else if (missingPlayers.length > 0) {
         showToastError(
           'Tidak ada data deck baru',
-          `Peserta berikut belum mengisi 2 deck di pendaftaran: ${missingPlayers.join(', ')}`
+          `Peserta berikut belum mengisi ${leagueDeckCount} deck di pendaftaran: ${missingPlayers.join(', ')}`
         );
       } else {
         showToastSuccess('Sudah sinkron', 'Data hasil akhir liga sudah sesuai.');
@@ -223,7 +232,8 @@ export const FinalResultsSection: React.FC<FinalResultsSectionProps> = ({
     const csvContent = generateStandingsCsv(tournament.name, participations, {
       seasonLabel,
       isLeague,
-      hasTopCut: Boolean(tournament.topCut)
+      hasTopCut: Boolean(tournament.topCut),
+      deckCount: leagueDeckCount,
     });
     const fileName = buildTournamentExportFileName(tournament, 'csv');
     const res = await saveFileNative(fileName, 'text/csv', csvContent);
@@ -297,7 +307,7 @@ export const FinalResultsSection: React.FC<FinalResultsSectionProps> = ({
 
   const progress = calculateDeckFillProgress(participations);
   const leagueParticipationsNeedingSync = isLeague
-    ? participations.filter((p) => !hasValidParticipationTwoDecks(p))
+    ? participations.filter((p) => !hasValidParticipationDecks(p, leagueDeckCount))
     : [];
   const needsDeckSync = isLeague && leagueParticipationsNeedingSync.length > 0;
   const needsRecordRecalc = needsLeagueFinalRecordRecalc(tournament, participations);
@@ -317,7 +327,9 @@ export const FinalResultsSection: React.FC<FinalResultsSectionProps> = ({
                 </h3>
                 <p className="text-caption text-dark-muted mt-0.5">
                   {isLeague
-                    ? 'Seluruh ronde telah tuntas dipertandingkan. Organizer dapat melakukan finalisasi hasil resmi untuk menyalin 2 deck pendaftaran dan membuka ekspor laporan.'
+                    ? `Seluruh ronde telah tuntas dipertandingkan. Organizer dapat melakukan finalisasi hasil resmi untuk menyalin ${
+                        leagueDeckCount === 1 ? 'deck' : '2 deck'
+                      } pendaftaran dan membuka ekspor laporan.`
                     : 'Seluruh ronde telah tuntas dipertandingkan. Organizer dapat melakukan finalisasi hasil resmi untuk membuka pengisian deck pemain dan ekspor laporan.'}
                 </p>
               </div>
@@ -411,8 +423,8 @@ export const FinalResultsSection: React.FC<FinalResultsSectionProps> = ({
                       leagueParticipationsNeedingSync.length > 0) && (
                       <span>
                         {finalizeMissingDeckPlayers.length > 0
-                          ? `Peserta tanpa data 2 deck saat finalisasi: ${finalizeMissingDeckPlayers.join(', ')}.`
-                          : `${leagueParticipationsNeedingSync.length} peserta belum memiliki 2 deck pada hasil akhir.`}
+                          ? `Peserta tanpa data ${leagueDeckCount} deck saat finalisasi: ${finalizeMissingDeckPlayers.join(', ')}.`
+                          : `${leagueParticipationsNeedingSync.length} peserta belum memiliki ${leagueDeckCount} deck pada hasil akhir.`}
                       </span>
                     )}
                     {needsRecordRecalc && (
@@ -544,7 +556,7 @@ export const FinalResultsSection: React.FC<FinalResultsSectionProps> = ({
                         {isLeague ? (
                           <>
                             <LeagueDecksChips
-                              decks={p.decks}
+                              decks={normalizeDecksForMode(p.decks, leagueDeckCount)}
                               emptyLabel="Deck belum diisi"
                               className="sm:justify-end"
                             />
@@ -556,7 +568,13 @@ export const FinalResultsSection: React.FC<FinalResultsSectionProps> = ({
                               >
                                 <Edit2 size={12} />
                                 <span>
-                                  {hasValidParticipationTwoDecks(p) ? 'Edit 2 Deck' : 'Isi 2 Deck'}
+                                  {hasValidParticipationDecks(p, leagueDeckCount)
+                                    ? leagueDeckCount === 1
+                                      ? 'Edit Deck'
+                                      : 'Edit 2 Deck'
+                                    : leagueDeckCount === 1
+                                    ? 'Isi Deck'
+                                    : 'Isi 2 Deck'}
                                 </span>
                               </button>
                             )}
@@ -620,7 +638,7 @@ export const FinalResultsSection: React.FC<FinalResultsSectionProps> = ({
         onDeckUpdated={fetchParticipations}
       />
 
-      {/* Modal Edit 2 Deck Liga oleh Organizer/Admin */}
+      {/* Modal Edit Deck Liga oleh Organizer/Admin */}
       {leagueDeckTarget && currentUser && (
         <LeagueDeckModal
           isOpen={Boolean(leagueDeckTarget)}
@@ -630,9 +648,10 @@ export const FinalResultsSection: React.FC<FinalResultsSectionProps> = ({
           playerId={leagueDeckTarget.playerId}
           playerName={leagueDeckTarget.name}
           playerUid={leagueDeckTarget.uid}
+          deckCount={leagueDeckCount}
           initialDecks={
-            hasValidParticipationTwoDecks(leagueDeckTarget)
-              ? leagueDeckTarget.decks || null
+            hasValidParticipationDecks(leagueDeckTarget, leagueDeckCount)
+              ? normalizeDecksForMode(leagueDeckTarget.decks, leagueDeckCount)
               : null
           }
           isOrganizerMode={true}
@@ -661,14 +680,20 @@ export const FinalResultsSection: React.FC<FinalResultsSectionProps> = ({
             ? 'Sinkronkan Deck & Hitung Ulang Rekor?'
             : needsRecordRecalc
             ? 'Hitung Ulang Rekor Final Liga?'
+            : leagueDeckCount === 1
+            ? 'Sinkronkan Deck Liga?'
             : 'Sinkronkan 2 Deck Liga?'
         }
         message={
           needsDeckSync && needsRecordRecalc
-            ? `Hitung ulang total rekor (Swiss + Top Cut) dari seluruh pertandingan dan salin 2 deck pendaftaran ke ${leagueParticipationsNeedingSync.length} partisipasi yang belum terisi?`
+            ? `Hitung ulang total rekor (Swiss + Top Cut) dari seluruh pertandingan dan salin ${
+                leagueDeckCount === 1 ? 'deck' : '2 deck'
+              } pendaftaran ke ${leagueParticipationsNeedingSync.length} partisipasi yang belum terisi?`
             : needsRecordRecalc
             ? `Hitung ulang total W-L dan poin (Swiss + Top Cut) untuk ${participations.length} partisipasi berdasarkan seluruh pertandingan yang terkonfirmasi? Peringkat akhir, tie-breaker Swiss, dan deck tetap dipertahankan.`
-            : `Salin data 2 deck peserta dari pendaftaran turnamen ke ${leagueParticipationsNeedingSync.length} hasil partisipasi yang belum memiliki 2 deck?`
+            : `Salin data ${
+                leagueDeckCount === 1 ? 'deck' : '2 deck'
+              } peserta dari pendaftaran turnamen ke ${leagueParticipationsNeedingSync.length} hasil partisipasi yang belum memiliki ${leagueDeckCount} deck?`
         }
         confirmLabel={
           needsRecordRecalc && !needsDeckSync ? 'Ya, Hitung Ulang' : 'Ya, Perbarui'

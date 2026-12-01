@@ -1,12 +1,14 @@
 import type {
+  LeagueDeckCount,
   LeagueDeckEntry,
   LeagueDeckIndex,
+  LeagueDeckList,
   LeaguePlayerDecks,
   MatchGameRecord,
   MatchGameWinner,
   TournamentMatch,
 } from '../types/index.ts';
-import { hasValidTwoLeagueDecks } from './leagueDeckLogic.ts';
+import { hasValidLeagueDecks } from './leagueDeckLogic.ts';
 
 export interface DraftMatchGame {
   winner: MatchGameWinner | null;
@@ -38,7 +40,9 @@ function lookupPlayerDeckDoc(
 }
 
 /**
- * Memeriksa apakah pertandingan menggunakan mekanisme per-game liga (memiliki 2 deck kedua pemain & bukan BYE).
+ * Memeriksa apakah pertandingan menggunakan mekanisme per-game liga
+ * (memiliki 2 deck kedua pemain & bukan BYE).
+ * Untuk liga 1 deck (`length === 1`), mengembalikan `false` sehingga memakai input skor reguler.
  */
 export function isLeaguePerGameMatch(
   match?: Pick<TournamentMatch, 'p2Id' | 'p1Decks' | 'p2Decks'> | null
@@ -54,21 +58,35 @@ export function isLeaguePerGameMatch(
 }
 
 /**
- * Menyalin pasangan 2 deck agar snapshot pada dokumen match terisolasi dari perubahan deck berikutnya.
+ * Menyalin snapshot 1 atau 2 deck agar snapshot pada dokumen match terisolasi dari perubahan deck berikutnya.
  */
-export function cloneLeagueDecksPair(
-  decks: ReadonlyArray<LeagueDeckEntry>
-): [LeagueDeckEntry, LeagueDeckEntry] {
+export function cloneLeagueDecksList(
+  decks: ReadonlyArray<LeagueDeckEntry>,
+  deckCount: LeagueDeckCount = 2
+): LeagueDeckList {
+  const first: LeagueDeckEntry = {
+    name: String(decks[0].name).trim(),
+    colors: [...(decks[0].colors || [])],
+  };
+  if (deckCount === 1) {
+    return [first];
+  }
   return [
-    {
-      name: String(decks[0].name).trim(),
-      colors: [...(decks[0].colors || [])],
-    },
+    first,
     {
       name: String(decks[1].name).trim(),
       colors: [...(decks[1].colors || [])],
     },
   ];
+}
+
+/**
+ * Alias kompatibilitas mundur untuk menyalin pasangan 2 deck.
+ */
+export function cloneLeagueDecksPair(
+  decks: ReadonlyArray<LeagueDeckEntry>
+): [LeagueDeckEntry, LeagueDeckEntry] {
+  return cloneLeagueDecksList(decks, 2) as [LeagueDeckEntry, LeagueDeckEntry];
 }
 
 export interface PairingDraftWithPlayers {
@@ -79,19 +97,21 @@ export interface PairingDraftWithPlayers {
 }
 
 /**
- * Menyalin snapshot 2 deck kedua pemain ke setiap draft pairing non-BYE pada Turnamen Liga.
+ * Menyalin snapshot 1 atau 2 deck kedua pemain ke setiap draft pairing non-BYE pada Turnamen Liga.
  * Pemain BYE tidak diberi p1Decks/p2Decks.
- * Jika ada pemain non-BYE yang tidak memiliki 2 deck valid, lempar Error dengan daftar nama pemainnya.
+ * Jika ada pemain non-BYE yang tidak memiliki `deckCount` deck valid, lempar Error dengan daftar nama pemainnya.
  */
 export function attachLeagueDecksToPairingDrafts<T extends PairingDraftWithPlayers>(
   drafts: ReadonlyArray<T>,
-  deckLookup: LeagueDeckLookup | null | undefined
+  deckLookup: LeagueDeckLookup | null | undefined,
+  deckCount: LeagueDeckCount = 2
 ): Array<
   T & {
-    p1Decks?: [LeagueDeckEntry, LeagueDeckEntry];
-    p2Decks?: [LeagueDeckEntry, LeagueDeckEntry];
+    p1Decks?: LeagueDeckList;
+    p2Decks?: LeagueDeckList;
   }
 > {
+  const count: LeagueDeckCount = deckCount === 1 ? 1 : 2;
   const missingPlayerNames: string[] = [];
   const missingIds = new Set<string>();
 
@@ -104,8 +124,8 @@ export function attachLeagueDecksToPairingDrafts<T extends PairingDraftWithPlaye
 
   const results: Array<
     T & {
-      p1Decks?: [LeagueDeckEntry, LeagueDeckEntry];
-      p2Decks?: [LeagueDeckEntry, LeagueDeckEntry];
+      p1Decks?: LeagueDeckList;
+      p2Decks?: LeagueDeckList;
     }
   > = [];
 
@@ -119,18 +139,21 @@ export function attachLeagueDecksToPairingDrafts<T extends PairingDraftWithPlaye
     const p1Doc = lookupPlayerDeckDoc(deckLookup, draft.p1Id);
     const p2Doc = lookupPlayerDeckDoc(deckLookup, draft.p2Id);
 
-    if (!hasValidTwoLeagueDecks(p1Doc)) {
+    const p1Valid = hasValidLeagueDecks(p1Doc, count);
+    const p2Valid = hasValidLeagueDecks(p2Doc, count);
+
+    if (!p1Valid) {
       registerMissing(draft.p1Id, draft.p1Name);
     }
-    if (!hasValidTwoLeagueDecks(p2Doc)) {
+    if (!p2Valid) {
       registerMissing(draft.p2Id, draft.p2Name);
     }
 
-    if (p1Doc && p2Doc && hasValidTwoLeagueDecks(p1Doc) && hasValidTwoLeagueDecks(p2Doc)) {
+    if (p1Doc && p2Doc && p1Valid && p2Valid) {
       results.push({
         ...draft,
-        p1Decks: cloneLeagueDecksPair(p1Doc.decks),
-        p2Decks: cloneLeagueDecksPair(p2Doc.decks),
+        p1Decks: cloneLeagueDecksList(p1Doc.decks, count),
+        p2Decks: cloneLeagueDecksList(p2Doc.decks, count),
       });
     } else {
       results.push({ ...draft });
@@ -139,7 +162,7 @@ export function attachLeagueDecksToPairingDrafts<T extends PairingDraftWithPlaye
 
   if (missingPlayerNames.length > 0) {
     throw new Error(
-      `Pembuatan ronde dibatalkan karena pemain berikut belum memiliki 2 deck valid: ${missingPlayerNames.join(', ')}.`
+      `Pembuatan ronde dibatalkan karena pemain berikut belum memiliki ${count} deck valid: ${missingPlayerNames.join(', ')}.`
     );
   }
 

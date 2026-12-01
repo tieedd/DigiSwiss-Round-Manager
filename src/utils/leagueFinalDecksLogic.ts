@@ -1,13 +1,15 @@
 import type {
   DeckColor,
+  LeagueDeckCount,
   LeagueDeckEntry,
+  LeagueDeckList,
   LeaguePlayerDecks,
   TournamentSeason,
   TournamentType,
 } from '../types/index.ts';
 import { OFFICIAL_DECK_COLORS } from './deckExportLogic.ts';
 import {
-  hasValidTwoLeagueDecks,
+  hasValidLeagueDecks,
   validateLeagueDecksSubmission,
   validateSingleLeagueDeck,
 } from './leagueDeckLogic.ts';
@@ -60,45 +62,68 @@ export function isLeagueParticipation(
   return (
     p.tournamentType === 'league' ||
     Boolean(p.season) ||
-    (Array.isArray(p.decks) && p.decks.length === 2)
+    (Array.isArray(p.decks) && p.decks.length >= 1)
   );
 }
 
 /**
- * Memeriksa apakah partisipasi sudah memiliki 2 deck liga yang valid.
+ * Memeriksa apakah partisipasi sudah memiliki deck liga yang valid sesuai mode `deckCount` (default 2).
+ */
+export function hasValidParticipationDecks(
+  p: Partial<ParticipationDeckLike> | null | undefined,
+  deckCount: LeagueDeckCount = 2
+): boolean {
+  const count: LeagueDeckCount = deckCount === 1 ? 1 : 2;
+  if (!p || !Array.isArray(p.decks) || p.decks.length < count) {
+    return false;
+  }
+  return validateLeagueDecksSubmission(p.decks, count).valid;
+}
+
+/**
+ * Alias kompatibilitas mundur untuk memeriksa 2 deck liga pada partisipasi.
  */
 export function hasValidParticipationTwoDecks(
   p: Partial<ParticipationDeckLike> | null | undefined
 ): boolean {
-  if (!p || !Array.isArray(p.decks) || p.decks.length !== 2) {
-    return false;
-  }
-  return validateLeagueDecksSubmission(p.decks[0], p.decks[1]).valid;
+  return hasValidParticipationDecks(p, 2);
 }
 
 /**
  * Mengekstrak daftar deck valid dari satu partisipasi:
- * - Jika `decks` (2 deck liga) valid, mengembalikan 2 deck tersebut.
+ * - Jika `decks` (1 atau 2 deck liga) valid, mengembalikan deck tersebut (di-slice sesuai `deckCount` bila diberikan).
  * - Jika `decks` berupa array dengan entri valid (fallback), mengembalikan entri yang valid.
  * - Untuk turnamen reguler tanpa `decks`, mengembalikan 1 deck dari `deckName`/`deckColors` bila terisi.
  * - Untuk partisipasi liga tanpa `decks`, mengembalikan `[]`.
  */
 export function getParticipationDecksList(
-  p: Partial<ParticipationDeckLike> | null | undefined
+  p: Partial<ParticipationDeckLike> | null | undefined,
+  deckCount?: LeagueDeckCount
 ): LeagueDeckEntry[] {
   if (!p) return [];
 
   if (Array.isArray(p.decks) && p.decks.length > 0) {
-    const validTuple = validateLeagueDecksSubmission(p.decks[0], p.decks[1]);
-    if (validTuple.valid && validTuple.sanitized) {
-      return [
-        { name: validTuple.sanitized[0].name, colors: [...validTuple.sanitized[0].colors] },
-        { name: validTuple.sanitized[1].name, colors: [...validTuple.sanitized[1].colors] },
-      ];
+    if (deckCount === 1 || (!deckCount && p.decks.length === 1)) {
+      const validSingle = validateLeagueDecksSubmission(p.decks, 1);
+      if (validSingle.valid && validSingle.sanitized) {
+        return validSingle.sanitized.map((d) => ({
+          name: d.name,
+          colors: [...d.colors],
+        }));
+      }
+    } else {
+      const validTuple = validateLeagueDecksSubmission(p.decks, 2);
+      if (validTuple.valid && validTuple.sanitized) {
+        return validTuple.sanitized.map((d) => ({
+          name: d.name,
+          colors: [...d.colors],
+        }));
+      }
     }
 
     const validEntries: LeagueDeckEntry[] = [];
-    for (const d of p.decks) {
+    const limit = deckCount ? (deckCount === 1 ? 1 : 2) : p.decks.length;
+    for (const d of p.decks.slice(0, limit)) {
       const check = validateSingleLeagueDeck(d, 'Deck');
       if (check.valid && check.sanitized) {
         validEntries.push({
@@ -141,28 +166,36 @@ function lookupLeagueDeckDoc(
 }
 
 /**
- * Menyusun tuple 2 deck liga yang sudah tersanitasi dan di-clone dari koleksi `decks`
- * berdasarkan `playerId`. Mengembalikan `undefined` bila peserta belum memiliki 2 deck valid.
+ * Menyusun daftar 1 atau 2 deck liga yang sudah tersanitasi dan di-clone dari koleksi `decks`
+ * berdasarkan `playerId`. Mengembalikan `undefined` bila peserta belum memiliki `deckCount` deck valid.
  */
 export function resolveLeagueParticipationDecks(
   playerId: string,
-  deckDocs: LeagueDeckDocLookup | null | undefined
-): [LeagueDeckEntry, LeagueDeckEntry] | undefined {
+  deckDocs: LeagueDeckDocLookup | null | undefined,
+  deckCount: LeagueDeckCount = 2
+): LeagueDeckList | undefined {
+  const count: LeagueDeckCount = deckCount === 1 ? 1 : 2;
   const deckDoc = lookupLeagueDeckDoc(deckDocs, playerId);
-  if (!hasValidTwoLeagueDecks(deckDoc) || !deckDoc) {
+  if (!hasValidLeagueDecks(deckDoc, count) || !deckDoc) {
     return undefined;
   }
 
-  const validated = validateLeagueDecksSubmission(deckDoc.decks[0], deckDoc.decks[1]);
+  const validated = validateLeagueDecksSubmission(deckDoc.decks, count);
   if (!validated.valid || !validated.sanitized) {
     return undefined;
   }
 
+  const first: LeagueDeckEntry = {
+    name: validated.sanitized[0].name,
+    colors: [...validated.sanitized[0].colors],
+  };
+
+  if (count === 1 || validated.sanitized.length === 1) {
+    return [first];
+  }
+
   return [
-    {
-      name: validated.sanitized[0].name,
-      colors: [...validated.sanitized[0].colors],
-    },
+    first,
     {
       name: validated.sanitized[1].name,
       colors: [...validated.sanitized[1].colors],
@@ -171,21 +204,23 @@ export function resolveLeagueParticipationDecks(
 }
 
 /**
- * Membangun peta assignment 2 deck untuk finalisasi Turnamen Liga beserta daftar
- * peserta yang tidak memiliki data 2 deck valid di koleksi `decks`.
+ * Membangun peta assignment deck untuk finalisasi Turnamen Liga beserta daftar
+ * peserta yang tidak memiliki data deck valid di koleksi `decks`.
  */
 export function buildLeagueFinalDecksAssignment(
   standings: ReadonlyArray<{ playerId: string; playerName?: string; name?: string }>,
-  deckDocs: LeagueDeckDocLookup | null | undefined
+  deckDocs: LeagueDeckDocLookup | null | undefined,
+  deckCount: LeagueDeckCount = 2
 ): {
-  assignedDecksMap: Map<string, [LeagueDeckEntry, LeagueDeckEntry]>;
+  assignedDecksMap: Map<string, LeagueDeckList>;
   missingPlayers: Array<{ playerId: string; playerName: string }>;
 } {
-  const assignedDecksMap = new Map<string, [LeagueDeckEntry, LeagueDeckEntry]>();
+  const count: LeagueDeckCount = deckCount === 1 ? 1 : 2;
+  const assignedDecksMap = new Map<string, LeagueDeckList>();
   const missingPlayers: Array<{ playerId: string; playerName: string }> = [];
 
   for (const s of standings) {
-    const resolved = resolveLeagueParticipationDecks(s.playerId, deckDocs);
+    const resolved = resolveLeagueParticipationDecks(s.playerId, deckDocs, count);
     if (resolved) {
       assignedDecksMap.set(s.playerId, resolved);
     } else {
@@ -201,22 +236,23 @@ export function buildLeagueFinalDecksAssignment(
 
 export interface LeagueParticipationSyncItem<T extends ParticipationDeckLike> {
   participation: T;
-  decks: [LeagueDeckEntry, LeagueDeckEntry];
+  decks: LeagueDeckList;
 }
 
 /**
  * Mendeteksi dokumen partisipasi Turnamen Liga yang belum memiliki `decks` valid
- * dan memetakannya dengan data 2 deck dari koleksi pendaftaran `decks`.
+ * dan memetakannya dengan data deck dari koleksi pendaftaran `decks`.
  */
 export function detectLeagueParticipationsNeedingSync<T extends ParticipationDeckLike>(
   participations: ReadonlyArray<T>,
   deckDocs: LeagueDeckDocLookup | null | undefined,
-  options?: { treatAllAsLeague?: boolean }
+  options?: { treatAllAsLeague?: boolean; deckCount?: LeagueDeckCount }
 ): {
   needingSync: Array<LeagueParticipationSyncItem<T>>;
   missingDeckDocs: T[];
   unfilledCount: number;
 } {
+  const count: LeagueDeckCount = options?.deckCount === 1 ? 1 : 2;
   const needingSync: Array<LeagueParticipationSyncItem<T>> = [];
   const missingDeckDocs: T[] = [];
   let unfilledCount = 0;
@@ -225,13 +261,15 @@ export function detectLeagueParticipationsNeedingSync<T extends ParticipationDec
     const isLeague = options?.treatAllAsLeague ?? isLeagueParticipation(p);
     if (!isLeague) continue;
 
-    if (hasValidParticipationTwoDecks(p)) {
+    if (hasValidParticipationDecks(p, count)) {
       continue;
     }
 
     unfilledCount += 1;
     const pid = p.playerId || '';
-    const resolved = pid ? resolveLeagueParticipationDecks(pid, deckDocs) : undefined;
+    const resolved = pid
+      ? resolveLeagueParticipationDecks(pid, deckDocs, count)
+      : undefined;
     if (resolved) {
       needingSync.push({ participation: p, decks: resolved });
     } else {

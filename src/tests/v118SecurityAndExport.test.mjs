@@ -191,3 +191,12 @@ test('Part B: TOP_CUT_EXPORT_NOTE muncul di ekspor teks & CSV jika turnamen mema
   const csvWithoutTopCut = generateStandingsCsv('Reguler Tes', [noTopCutPart], { hasTopCut: false });
   assert.equal(csvWithoutTopCut.includes(TOP_CUT_EXPORT_NOTE), false);
 });
+
+test('Part C: firestore.rules mendukung pilihan 1 atau 2 deck liga dan melarang games pada match 1 deck', () => {
+  const rules = fs.readFileSync(path.resolve(process.cwd(), 'firestore.rules'), 'utf8');
+  assert.equal(rules.includes('request.resource.data.deckCount in [1, 2]'), true);
+  assert.equal(rules.includes("data.get('deckCount', 2)"), true);
+  assert.equal(rules.includes('request.resource.data.decks.size() in [1, 2]'), true);
+  assert.equal(rules.includes('resource.data.p1Decks.size() == 1'), true);
+  assert.equal(rules.includes('resource.data.p1Decks.size() == 2'), true);
+});

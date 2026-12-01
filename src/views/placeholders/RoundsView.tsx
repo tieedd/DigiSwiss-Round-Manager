@@ -66,6 +66,7 @@ import {
 } from '../../utils/seasonLogic';
 import { LeagueMatchGamesModal } from '../../components/rounds/LeagueMatchGamesModal';
 import { MatchGamesBreakdown } from '../../components/rounds/MatchGamesBreakdown';
+import { DeckColorDots } from '../../components/common/DeckColorDots';
 import { isLeaguePerGameMatch } from '../../utils/matchGamesLogic';
 import { useToast } from '../../context/ToastContext';
 import { saveFileNative, copyTextNative } from '../../services/nativeBridge';
@@ -1528,8 +1529,8 @@ export const RoundsView: React.FC = () => {
                           </div>
                         </div>
 
-                        {/* Rincian Per Game (bila Turnamen Liga & sudah ada input game) */}
-                        {!isBye && match.games && match.games.length > 0 && (
+                        {/* Rincian Per Game (bila Turnamen Liga 2 deck & sudah ada input game) */}
+                        {!isBye && match.games && match.games.length > 0 ? (
                           <MatchGamesBreakdown
                             games={match.games}
                             p1Name={match.p1Name}
@@ -1539,7 +1540,34 @@ export const RoundsView: React.FC = () => {
                             compact
                             className="mb-2.5"
                           />
-                        )}
+                        ) : !isBye &&
+                          ((match.p1Decks && match.p1Decks.length > 0) ||
+                            (match.p2Decks && match.p2Decks.length > 0)) ? (
+                          <div className="grid grid-cols-2 gap-2 pb-2.5">
+                            <div className="flex flex-col gap-1 min-w-0">
+                              {(match.p1Decks || []).map((d, dIdx) => (
+                                <span
+                                  key={dIdx}
+                                  className="inline-flex items-center gap-1.5 text-[11px] text-dark-text min-w-0"
+                                >
+                                  <DeckColorDots colors={d.colors} size="sm" className="shrink-0" />
+                                  <span className="truncate">{d.name}</span>
+                                </span>
+                              ))}
+                            </div>
+                            <div className="flex flex-col items-end gap-1 min-w-0">
+                              {(match.p2Decks || []).map((d, dIdx) => (
+                                <span
+                                  key={dIdx}
+                                  className="inline-flex items-center gap-1.5 text-[11px] text-dark-text max-w-full min-w-0"
+                                >
+                                  <span className="truncate">{d.name}</span>
+                                  <DeckColorDots colors={d.colors} size="sm" className="shrink-0" />
+                                </span>
+                              ))}
+                            </div>
+                          </div>
+                        ) : null}
 
                         {/* Petunjuk Interaksi Organizer */}
                         {isOrganizer && !isBye && (

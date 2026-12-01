@@ -60,6 +60,7 @@ import { MatchGamesBreakdown } from '../../components/rounds/MatchGamesBreakdown
 import { LeagueDecksChips } from '../../components/tournaments/LeagueDecksChips';
 import { isLeaguePerGameMatch } from '../../utils/matchGamesLogic';
 import { isLeagueTournament } from '../../utils/seasonLogic';
+import { getLeagueDeckCount } from '../../utils/leagueDeckLogic';
 import { isLeagueParticipation } from '../../utils/leagueFinalDecksLogic';
 
 export const MyMatchesView: React.FC = () => {
@@ -569,7 +570,12 @@ export const MyMatchesView: React.FC = () => {
                 <div className="p-3 bg-dark-surface border border-dark-border rounded-card flex flex-col gap-1.5 text-caption">
                   <div className="flex items-center gap-2 text-dark-muted">
                     <Layers size={15} className="text-accent flex-shrink-0" />
-                    <span>2 Deck Liga Anda:</span>
+                    <span>
+                      {getLeagueDeckCount(selectedTournament) === 1 ||
+                      myFinishedParticipation.decks?.length === 1
+                        ? 'Deck Liga Anda:'
+                        : '2 Deck Liga Anda:'}
+                    </span>
                   </div>
                   <LeagueDecksChips
                     decks={myFinishedParticipation.decks}
@@ -741,14 +747,16 @@ export const MyMatchesView: React.FC = () => {
                       </div>
                     </div>
 
-                    {/* 2 Deck Lawan untuk Turnamen Liga (saat pending / disputed sebelum selesai) */}
+                    {/* Deck Lawan untuk Turnamen Liga (1 atau 2 deck, saat pending / disputed sebelum selesai) */}
                     {!isBye &&
-                      isLeagueMatch &&
                       oppDecks &&
+                      oppDecks.length > 0 &&
                       (match.status === 'pending' || match.status === 'disputed') && (
                         <div className="p-2.5 rounded-btn bg-dark-bg/50 border border-dark-border/80 flex flex-col gap-1.5 min-w-0">
                           <span className="text-[11px] font-mono text-dark-muted uppercase">
-                            2 Deck {oppName}:
+                            {oppDecks.length === 1
+                              ? `Deck ${oppName}:`
+                              : `2 Deck ${oppName}:`}
                           </span>
                           <div className="flex flex-wrap gap-1.5 min-w-0">
                             {oppDecks.map((d, dIdx) => (

@@ -1,4 +1,4 @@
-import type { Participation, DeckColor, LeagueDeckEntry } from '../types/index.ts';
+import type { Participation, DeckColor, LeagueDeckList } from '../types/index.ts';
 import { OFFICIAL_DECK_COLORS } from './deckExportLogic.ts';
 
 export interface FinalStandingsRowItem {
@@ -22,7 +22,7 @@ export interface FinalStandingsRowItem {
   ogw: number;
   deckName?: string;
   deckColors?: DeckColor[];
-  decks?: [LeagueDeckEntry, LeagueDeckEntry];
+  decks?: LeagueDeckList;
   isLeague?: boolean;
   isMe: boolean;
   isTop3: boolean;
@@ -68,11 +68,11 @@ export function buildFinalStandingsRows(
       ogw: p.ogw || 0,
       deckName: p.deckName ? p.deckName.trim() : '',
       deckColors: Array.isArray(p.deckColors) ? (p.deckColors as DeckColor[]) : [],
-      ...(Array.isArray(p.decks) && p.decks.length === 2 ? { decks: p.decks } : {}),
+      ...(Array.isArray(p.decks) && p.decks.length >= 1 ? { decks: p.decks } : {}),
       isLeague:
         p.tournamentType === 'league' ||
         Boolean(p.season) ||
-        (Array.isArray(p.decks) && p.decks.length === 2),
+        (Array.isArray(p.decks) && p.decks.length >= 1),
       isMe,
       isTop3,
       isDropped

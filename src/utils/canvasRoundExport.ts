@@ -391,10 +391,12 @@ export function exportLeagueRoundPairingToImage(
   const headerBottom = 154;
   const tableHeaderH = 36;
 
-  const hasAnyDeck = data.rows.some(
-    (r) => r.p1Decks.length > 0 || r.p2Decks.length > 0
+  const maxDeckCount = data.rows.reduce(
+    (max, r) => Math.max(max, r.p1Decks.length, r.p2Decks.length),
+    0
   );
-  const rowH = hasAnyDeck ? 72 : 48;
+  const hasAnyDeck = maxDeckCount > 0;
+  const rowH = maxDeckCount >= 2 ? 72 : maxDeckCount === 1 ? 56 : 48;
   const totalRows = Math.max(1, data.rows.length);
 
   const usedColors = collectUsedColorsFromDecks(

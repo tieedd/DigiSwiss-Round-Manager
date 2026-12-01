@@ -17,10 +17,11 @@ import {
   Participation,
   DeckColor,
   TournamentSeason,
-  LeagueDeckEntry,
+  LeagueDeckList,
   LeaguePlayerDecks
 } from '../types';
 import { isLeagueTournament } from '../utils/seasonLogic';
+import { getLeagueDeckCount } from '../utils/leagueDeckLogic';
 import { filterFinishedLeagueTournaments } from '../utils/leagueCumulativeLogic';
 import { calculateTournamentStandings } from '../utils/standingsLogic';
 import {
@@ -91,13 +92,18 @@ export async function finalizeTournamentResults(
     ? calculateTopCutRecordsByPlayer(matches, tournament.format)
     : new Map();
 
-  // Untuk Turnamen Liga, baca seluruh 2 deck dari subkoleksi decks sebagai sumber kebenaran
-  let assignedLeagueDecksMap = new Map<string, [LeagueDeckEntry, LeagueDeckEntry]>();
+  const leagueDeckCount = getLeagueDeckCount(tournament);
+  // Untuk Turnamen Liga, baca seluruh deck dari subkoleksi decks sebagai sumber kebenaran
+  let assignedLeagueDecksMap = new Map<string, LeagueDeckList>();
   let missingDeckPlayers: string[] = [];
   if (isLeague) {
     const leagueDecksMap: Map<string, LeaguePlayerDecks> =
       await getAllTournamentLeagueDecks(tournament.id);
-    const assignment = buildLeagueFinalDecksAssignment(finalStandings, leagueDecksMap);
+    const assignment = buildLeagueFinalDecksAssignment(
+      finalStandings,
+      leagueDecksMap,
+      leagueDeckCount
+    );
     assignedLeagueDecksMap = assignment.assignedDecksMap;
     missingDeckPlayers = assignment.missingPlayers.map((m) => m.playerName);
   }
@@ -207,7 +213,7 @@ export async function finalizeTournamentResults(
   try {
     const missingNote =
       isLeague && missingDeckPlayers.length > 0
-        ? ` (${missingDeckPlayers.length} peserta tanpa 2 deck: ${missingDeckPlayers.join(', ')})`
+        ? ` (${missingDeckPlayers.length} peserta tanpa ${leagueDeckCount} deck: ${missingDeckPlayers.join(', ')})`
         : '';
     await recordAuditLog(
       actorId,
@@ -377,10 +383,12 @@ export async function syncLeagueParticipationsDecksFromRegistration(
     return { syncedCount: 0, missingPlayers: [] };
   }
 
+  const deckCount = getLeagueDeckCount(tournament);
   const leagueDecksMap = await getAllTournamentLeagueDecks(tournament.id);
   const { needingSync, missingDeckDocs, unfilledCount } =
     detectLeagueParticipationsNeedingSync(participations, leagueDecksMap, {
-      treatAllAsLeague: true
+      treatAllAsLeague: true,
+      deckCount,
     });
 
   const now = Date.now();
@@ -409,7 +417,7 @@ export async function syncLeagueParticipationsDecksFromRegistration(
       actor.name,
       'DECK_SYNCED_FINAL',
       `Turnamen Liga ${tournament.name} (${tournament.id})`,
-      `${unfilledCount} partisipasi belum memiliki 2 deck`,
+      `${unfilledCount} partisipasi belum memiliki ${deckCount} deck`,
       `${needingSync.length} partisipasi disinkronkan dari koleksi decks${
         missingNames.length > 0
           ? ` (${missingNames.length} tanpa data deck: ${missingNames.join(', ')})`
@@ -434,7 +442,7 @@ export async function syncLeagueParticipationsDecksFromRegistration(
 export async function updateParticipationLeagueDecksIfExists(
   tournamentId: string,
   playerId: string,
-  decks: [LeagueDeckEntry, LeagueDeckEntry]
+  decks: LeagueDeckList
 ): Promise<boolean> {
   if (!tournamentId || !playerId) return false;
   const participationId = `${tournamentId}_${playerId}`;

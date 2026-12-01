@@ -14,6 +14,7 @@ import {
   normalizeLeagueInviteInput,
 } from '../../utils/leagueInviteLogic';
 import { formatSeasonLabel } from '../../utils/seasonLogic';
+import { getLeagueDeckCount } from '../../utils/leagueDeckLogic';
 import {
   isQrGalleryPickerSupportedNative,
   isQrScannerSupportedNative,
@@ -340,7 +341,11 @@ export const LeagueInviteJoinSheet: React.FC<LeagueInviteJoinSheetProps> = ({
             </div>
 
             <div className="p-2 rounded bg-status-green/10 border border-status-green/30 text-[11px] text-status-green">
-              Undangan valid! Anda akan langsung diterima dan diminta mengisi 2 deck liga.
+              Undangan valid! Anda akan langsung diterima dan diminta mengisi{' '}
+              {getLeagueDeckCount(lookupResult.tournament) === 1
+                ? 'deck liga'
+                : '2 deck liga'}
+              .
             </div>
 
             <Button

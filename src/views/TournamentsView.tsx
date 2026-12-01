@@ -18,6 +18,7 @@ import {
   isLeagueTournament,
   TournamentTypeFilter
 } from '../utils/seasonLogic';
+import { getLeagueDeckCount } from '../utils/leagueDeckLogic';
 import { Swords, Search, KeyRound, Calendar, MapPin, RefreshCw, Ticket, Award } from 'lucide-react';
 import { LeagueCumulativeView } from './LeagueCumulativeView';
 
@@ -321,7 +322,7 @@ export const TournamentsView: React.FC = () => {
         onRegistered={handleLeagueInviteRegistered}
       />
 
-      {/* Prompt Pengisian 2 Deck Liga Sesaat Setelah Berhasil Daftar */}
+      {/* Prompt Pengisian Deck Liga Sesaat Setelah Berhasil Daftar */}
       {postJoinDeckTournament && currentUser && (
         <LeagueDeckModal
           isOpen={Boolean(postJoinDeckTournament)}
@@ -335,6 +336,7 @@ export const TournamentsView: React.FC = () => {
           playerId={currentUser.uid}
           playerName={userProfile?.displayName || userProfile?.username || 'Pemain'}
           playerUid={currentUser.uid}
+          deckCount={getLeagueDeckCount(postJoinDeckTournament)}
           isOrganizerMode={false}
           actor={{
             uid: currentUser.uid,

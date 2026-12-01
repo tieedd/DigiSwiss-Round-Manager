@@ -13,7 +13,7 @@ import {
   writeBatch
 } from 'firebase/firestore';
 import { db } from '../firebaseConfig';
-import { Tournament, TournamentFormat, TournamentPlayer, PlayerStatus, Participation, TournamentType, TournamentSeason } from '../types';
+import { Tournament, TournamentFormat, TournamentPlayer, PlayerStatus, Participation, TournamentType, TournamentSeason, LeagueDeckCount } from '../types';
 import { calculateSwissRounds, generateJoinCode } from '../utils/swissLogic';
 import { recordAuditLog } from './authService';
 import { executeCascadeTournamentDeletion } from './tournamentCleanupService';
@@ -37,7 +37,7 @@ import {
   HistoryPlayerCandidate,
   preparePlayersToAdd
 } from '../utils/playerHistoryImportLogic';
-import { validateLeagueStartRequirements } from '../utils/leagueDeckLogic';
+import { getLeagueDeckCount, validateLeagueStartRequirements } from '../utils/leagueDeckLogic';
 import {
   createLeagueInviteForTournament,
   syncLeagueInvitesMetadata
@@ -51,6 +51,7 @@ export interface CreateTournamentParams {
   location: string;
   format: TournamentFormat;
   type?: TournamentType;
+  deckCount?: LeagueDeckCount;
   season?: TournamentSeason;
   organizerId?: string;
 }
@@ -146,7 +147,11 @@ export async function createTournament(
     location: cleanLocation,
     format: effectiveFormat,
     ...(isLeague && validatedSeason
-      ? { type: 'league' as const, season: validatedSeason }
+      ? {
+          type: 'league' as const,
+          season: validatedSeason,
+          deckCount: (params.deckCount === 1 ? 1 : 2) as LeagueDeckCount,
+        }
       : {}),
     status: 'registration',
     organizerId: targetOrganizerId,
@@ -512,8 +517,11 @@ export async function startTournament(
 ): Promise<{ totalRounds: number }> {
   const tournamentRef = doc(db, 'tournaments', tid);
   const tourneySnap = await getDoc(tournamentRef);
-  const resolvedType: TournamentType = tourneySnap.exists()
-    ? ((tourneySnap.data() as Tournament).type === 'league' ? 'league' : 'regular')
+  const tourneyData = tourneySnap.exists()
+    ? (tourneySnap.data() as Tournament)
+    : null;
+  const resolvedType: TournamentType = tourneyData
+    ? (tourneyData.type === 'league' ? 'league' : 'regular')
     : tournamentType === 'league'
     ? 'league'
     : 'regular';
@@ -526,15 +534,20 @@ export async function startTournament(
   }
 
   if (resolvedType === 'league') {
+    const deckCount = getLeagueDeckCount(tourneyData);
     const [players, decksMap] = await Promise.all([
       getTournamentPlayers(tid),
       getAllTournamentLeagueDecks(tid),
     ]);
-    const leagueStartCheck = validateLeagueStartRequirements(players, decksMap);
+    const leagueStartCheck = validateLeagueStartRequirements(
+      players,
+      decksMap,
+      deckCount
+    );
     if (!leagueStartCheck.canStart) {
       throw new Error(
         leagueStartCheck.errorMessage ||
-          'Seluruh peserta Liga harus melengkapi 2 deck valid sebelum turnamen dimulai.'
+          `Seluruh peserta Liga harus melengkapi ${deckCount} deck valid sebelum turnamen dimulai.`
       );
     }
   }

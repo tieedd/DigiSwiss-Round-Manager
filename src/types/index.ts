@@ -45,6 +45,7 @@ export interface UserProfile {
 
 export type TournamentFormat = 'BO1' | 'BO3';
 export type TournamentType = 'regular' | 'league';
+export type LeagueDeckCount = 1 | 2;
 export type TournamentStatus = 'registration' | 'running' | 'finished';
 export type MatchStage = 'swiss' | 'topcut';
 export type TopCutSize = 4 | 8;
@@ -75,6 +76,7 @@ export interface Tournament {
   location: string;
   format: TournamentFormat;
   type?: TournamentType;
+  deckCount?: LeagueDeckCount;
   season?: TournamentSeason;
   status: TournamentStatus;
   organizerId: string;
@@ -124,8 +126,10 @@ export interface LeagueDeckEntry {
   colors: DeckColor[];
 }
 
+export type LeagueDeckList = [LeagueDeckEntry] | [LeagueDeckEntry, LeagueDeckEntry];
+
 export interface LeaguePlayerDecks {
-  decks: [LeagueDeckEntry, LeagueDeckEntry];
+  decks: LeagueDeckList;
   revealedTo: string[];
   updatedAt: number;
 }
@@ -170,8 +174,8 @@ export interface TournamentMatch {
   p2Name: string;
   p1Score: number;
   p2Score: number;
-  p1Decks?: [LeagueDeckEntry, LeagueDeckEntry];
-  p2Decks?: [LeagueDeckEntry, LeagueDeckEntry];
+  p1Decks?: LeagueDeckList;
+  p2Decks?: LeagueDeckList;
   games?: MatchGameRecord[];
   status: MatchStatus;
   reportedBy?: string;
@@ -219,7 +223,7 @@ export interface Participation {
   ogw: number; // Opponent Game Win %
   deckName?: string;
   deckColors?: DeckColor[];
-  decks?: [LeagueDeckEntry, LeagueDeckEntry];
+  decks?: LeagueDeckList;
   isManual?: boolean;
   isDropped?: boolean;
   createdAt?: number;

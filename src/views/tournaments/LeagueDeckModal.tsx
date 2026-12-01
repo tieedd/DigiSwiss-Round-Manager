@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import {
   DeckColor,
+  LeagueDeckCount,
   LeagueDeckEntry,
   LeaguePlayerDecks,
 } from '../../types';
@@ -48,7 +49,8 @@ interface LeagueDeckModalProps {
   playerId: string;
   playerName: string;
   playerUid: string | null;
-  initialDecks?: [LeagueDeckEntry, LeagueDeckEntry] | null;
+  deckCount?: LeagueDeckCount;
+  initialDecks?: ReadonlyArray<LeagueDeckEntry> | null;
   isOrganizerMode: boolean;
   actor: { uid: string; name: string };
   allowSkip?: boolean;
@@ -63,12 +65,14 @@ export const LeagueDeckModal: React.FC<LeagueDeckModalProps> = ({
   playerId,
   playerName,
   playerUid,
+  deckCount = 2,
   initialDecks,
   isOrganizerMode,
   actor,
   allowSkip = false,
   onSaved,
 }) => {
+  const effectiveDeckCount: LeagueDeckCount = deckCount === 1 ? 1 : 2;
   const { success: showToastSuccess } = useToast();
 
   const [deck1Name, setDeck1Name] = useState('');
@@ -159,9 +163,20 @@ export const LeagueDeckModal: React.FC<LeagueDeckModalProps> = ({
       colors: deck2Colors,
     };
 
-    const validation = validateLeagueDecksSubmission(deck1, deck2);
-    if (!validation.valid) {
-      setErrorMsg(validation.error || 'Data 2 deck liga tidak valid.');
+    const candidateDecks: LeagueDeckEntry[] =
+      effectiveDeckCount === 1 ? [deck1] : [deck1, deck2];
+
+    const validation = validateLeagueDecksSubmission(
+      candidateDecks,
+      effectiveDeckCount
+    );
+    if (!validation.valid || !validation.sanitized) {
+      setErrorMsg(
+        validation.error ||
+          (effectiveDeckCount === 1
+            ? 'Data deck liga tidak valid.'
+            : 'Data 2 deck liga tidak valid.')
+      );
       return;
     }
 
@@ -171,17 +186,26 @@ export const LeagueDeckModal: React.FC<LeagueDeckModalProps> = ({
         ? await saveParticipantLeagueDecksByOrganizer(
             tournamentId,
             { id: playerId, name: playerName },
-            deck1,
-            deck2,
-            actor
+            validation.sanitized,
+            actor,
+            effectiveDeckCount
           )
-        : await savePlayerOwnLeagueDecks(tournamentId, playerId, deck1, deck2);
+        : await savePlayerOwnLeagueDecks(
+            tournamentId,
+            playerId,
+            validation.sanitized,
+            effectiveDeckCount
+          );
 
-      showToastSuccess('2 Deck Liga berhasil disimpan.');
+      showToastSuccess(
+        effectiveDeckCount === 1
+          ? 'Deck Liga berhasil disimpan.'
+          : '2 Deck Liga berhasil disimpan.'
+      );
       onSaved(saved);
       onClose();
     } catch (err: any) {
-      console.error('Gagal menyimpan 2 deck liga:', err);
+      console.error('Gagal menyimpan deck liga:', err);
       const code = err?.code || '';
       const msg = err?.message || '';
       if (
@@ -193,7 +217,12 @@ export const LeagueDeckModal: React.FC<LeagueDeckModalProps> = ({
           'Deck tidak dapat disimpan karena pendaftaran sudah terkunci. Hubungi organizer.'
         );
       } else {
-        setErrorMsg(msg || 'Gagal menyimpan data 2 deck.');
+        setErrorMsg(
+          msg ||
+            (effectiveDeckCount === 1
+              ? 'Gagal menyimpan data deck.'
+              : 'Gagal menyimpan data 2 deck.')
+        );
       }
     } finally {
       setSaving(false);
@@ -347,7 +376,11 @@ export const LeagueDeckModal: React.FC<LeagueDeckModalProps> = ({
             <div className="min-w-0">
               <h3 className="text-body font-semibold text-dark-text truncate">
                 {isOrganizerMode
-                  ? 'Kelola 2 Deck Liga Peserta'
+                  ? effectiveDeckCount === 1
+                    ? 'Kelola Deck Liga Peserta'
+                    : 'Kelola 2 Deck Liga Peserta'
+                  : effectiveDeckCount === 1
+                  ? 'Daftarkan Deck Liga Anda'
                   : 'Daftarkan 2 Deck Liga Anda'}
               </h3>
               <p className="text-caption text-dark-muted truncate">
@@ -374,7 +407,15 @@ export const LeagueDeckModal: React.FC<LeagueDeckModalProps> = ({
           className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-4 flex flex-col gap-3"
         >
           <div className="p-2.5 rounded-btn bg-accent/10 border border-accent/30 text-[11px] text-dark-text leading-relaxed">
-            Isi <strong>Deck 1</strong> dan <strong>Deck 2</strong> (nama kedua deck tidak boleh sama). Kedua deck disembunyikan dari pemain lain dan hanya terbaca oleh Anda dan organizer.
+            {effectiveDeckCount === 1 ? (
+              <>
+                Isi <strong>Deck 1</strong>. Deck disembunyikan dari pemain lain dan hanya terbaca oleh Anda dan organizer.
+              </>
+            ) : (
+              <>
+                Isi <strong>Deck 1</strong> dan <strong>Deck 2</strong> (nama kedua deck tidak boleh sama). Kedua deck disembunyikan dari pemain lain dan hanya terbaca oleh Anda dan organizer.
+              </>
+            )}
           </div>
 
           {errorMsg && (
@@ -385,7 +426,8 @@ export const LeagueDeckModal: React.FC<LeagueDeckModalProps> = ({
           )}
 
           {renderDeckSection(1, deck1Name, setDeck1Name, deck1Colors)}
-          {renderDeckSection(2, deck2Name, setDeck2Name, deck2Colors)}
+          {effectiveDeckCount === 2 &&
+            renderDeckSection(2, deck2Name, setDeck2Name, deck2Colors)}
         </form>
 
         {/* Footer Tombol (selalu terlihat di luar area scroll) */}
@@ -407,7 +449,7 @@ export const LeagueDeckModal: React.FC<LeagueDeckModalProps> = ({
             disabled={saving}
             className="!min-h-[38px] !px-4"
           >
-            Simpan 2 Deck
+            {effectiveDeckCount === 1 ? 'Simpan Deck' : 'Simpan 2 Deck'}
           </Button>
         </div>
       </div>

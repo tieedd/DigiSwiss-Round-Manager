@@ -23,7 +23,7 @@ import {
   TopCutSize,
   TournamentTopCut,
   MatchGameRecord,
-  LeagueDeckEntry
+  LeagueDeckList
 } from '../types';
 import { getClockOffset, recordAuditLog } from './authService';
 import { calculateRemainingTime } from '../utils/timerLogic';
@@ -47,6 +47,7 @@ import { getTournamentPlayers } from './tournamentService';
 import { getAllTournamentLeagueDecks } from './leagueDeckService';
 import { notifyPush } from './pushService';
 import { isLeagueTournament, isTopCutMandatoryForTournament } from '../utils/seasonLogic';
+import { getLeagueDeckCount } from '../utils/leagueDeckLogic';
 import {
   attachLeagueDecksToPairingDrafts,
   buildMatchAuditLogValues,
@@ -215,17 +216,21 @@ export async function createRoundPairing(
     format
   );
 
-  // Untuk Turnamen Liga, salin snapshot 2 deck kedua pemain ke setiap pertandingan non-BYE
+  // Untuk Turnamen Liga, salin snapshot 1 atau 2 deck kedua pemain ke setiap pertandingan non-BYE
   let enrichedDrafts: Array<
     (typeof pairingResult.matches)[number] & {
-      p1Decks?: [LeagueDeckEntry, LeagueDeckEntry];
-      p2Decks?: [LeagueDeckEntry, LeagueDeckEntry];
+      p1Decks?: LeagueDeckList;
+      p2Decks?: LeagueDeckList;
     }
   > = pairingResult.matches;
 
   if (isLeague) {
     const leagueDecksMap = await getAllTournamentLeagueDecks(tournamentId);
-    enrichedDrafts = attachLeagueDecksToPairingDrafts(pairingResult.matches, leagueDecksMap);
+    enrichedDrafts = attachLeagueDecksToPairingDrafts(
+      pairingResult.matches,
+      leagueDecksMap,
+      getLeagueDeckCount(tourneyData)
+    );
   }
 
   // 5. Simpan dokumen ronde dan pertandingan dengan SATU writeBatch
@@ -705,14 +710,18 @@ export async function startTopCutPhase(
 
   let enrichedInitialDrafts: Array<
     (typeof initialDrafts)[number] & {
-      p1Decks?: [LeagueDeckEntry, LeagueDeckEntry];
-      p2Decks?: [LeagueDeckEntry, LeagueDeckEntry];
+      p1Decks?: LeagueDeckList;
+      p2Decks?: LeagueDeckList;
     }
   > = initialDrafts;
 
   if (isLeagueTournament(tourneyData)) {
     const leagueDecksMap = await getAllTournamentLeagueDecks(tournamentId);
-    enrichedInitialDrafts = attachLeagueDecksToPairingDrafts(initialDrafts, leagueDecksMap);
+    enrichedInitialDrafts = attachLeagueDecksToPairingDrafts(
+      initialDrafts,
+      leagueDecksMap,
+      getLeagueDeckCount(tourneyData)
+    );
   }
 
   const now = Date.now();
@@ -852,14 +861,18 @@ export async function createNextTopCutRound(
 
   let enrichedNextDrafts: Array<
     (typeof nextDrafts)[number] & {
-      p1Decks?: [LeagueDeckEntry, LeagueDeckEntry];
-      p2Decks?: [LeagueDeckEntry, LeagueDeckEntry];
+      p1Decks?: LeagueDeckList;
+      p2Decks?: LeagueDeckList;
     }
   > = nextDrafts;
 
   if (isLeagueTournament(tourneyData)) {
     const leagueDecksMap = await getAllTournamentLeagueDecks(tournamentId);
-    enrichedNextDrafts = attachLeagueDecksToPairingDrafts(nextDrafts, leagueDecksMap);
+    enrichedNextDrafts = attachLeagueDecksToPairingDrafts(
+      nextDrafts,
+      leagueDecksMap,
+      getLeagueDeckCount(tourneyData)
+    );
   }
 
   const now = Date.now();

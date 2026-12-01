@@ -1,4 +1,5 @@
 import type {
+  LeagueDeckCount,
   Tournament,
   TournamentFormat,
   TournamentSeason,
@@ -6,6 +7,7 @@ import type {
   TournamentType,
 } from '../types/index.ts';
 import { generateJoinCode } from './swissLogic.ts';
+import { getLeagueDeckCount } from './leagueDeckLogic.ts';
 import {
   extractYearMonthFromDate,
   formatSeasonLabel,
@@ -19,10 +21,17 @@ export interface TournamentFormValues {
   location: string;
   format: TournamentFormat;
   type?: TournamentType;
+  deckCount?: LeagueDeckCount;
   season?: TournamentSeason;
 }
 
-export type TournamentFieldKey = 'name' | 'date' | 'location' | 'format' | 'season';
+export type TournamentFieldKey =
+  | 'name'
+  | 'date'
+  | 'location'
+  | 'format'
+  | 'season'
+  | 'deckCount';
 
 export interface TournamentEditablePermissions {
   canEditName: boolean;
@@ -31,6 +40,9 @@ export interface TournamentEditablePermissions {
   canEditFormat: boolean;
   canEditSeason: boolean;
   canEditSeasonNumber: boolean;
+  canEditDeckCount: boolean;
+  isDeckCountLocked: boolean;
+  deckCountLockReason: string | null;
   isFormatLocked: boolean;
   formatLockReason: string | null;
 }
@@ -52,7 +64,9 @@ export interface TournamentEditPlan {
   valid: boolean;
   error?: string;
   sanitizedValues: TournamentFormValues;
-  updates: Partial<Pick<Tournament, 'name' | 'date' | 'location' | 'format' | 'season'>>;
+  updates: Partial<
+    Pick<Tournament, 'name' | 'date' | 'location' | 'format' | 'season' | 'deckCount'>
+  >;
   changes: TournamentFieldChange[];
   hasChanges: boolean;
   needsParticipationSync: boolean;
@@ -63,6 +77,27 @@ export const FORMAT_LOCKED_REASON =
 
 export const FORMAT_LEAGUE_LOCKED_REASON =
   'Format Turnamen Liga terkunci ke Best of 3 (BO3).';
+
+export const DECK_COUNT_LOCKED_REASON =
+  'Jumlah deck terkunci karena turnamen sudah dimulai atau selesai.';
+
+/**
+ * Mengembalikan teks peringatan ketika organizer mengubah jumlah deck liga saat
+ * sebagian peserta sudah mengisi deck. Berlaku selama status 'registration'
+ * (termasuk saat pendaftaran ditutup / undangan dinonaktifkan).
+ */
+export function getDeckCountChangeWarning(
+  nextDeckCount: LeagueDeckCount,
+  currentDeckCount: LeagueDeckCount,
+  hasFilledLeagueDecks: boolean
+): string | null {
+  if (!hasFilledLeagueDecks || nextDeckCount === currentDeckCount) {
+    return null;
+  }
+  return nextDeckCount === 2
+    ? 'Sebagian peserta sudah mengisi 1 deck. Jika diubah ke 2 Deck, mereka perlu melengkapi Deck 2 sebelum liga dimulai.'
+    : 'Sebagian peserta sudah mengisi 2 deck. Jika diubah ke 1 Deck, hanya Deck 1 yang digunakan tanpa menghapus data tersimpan.';
+}
 
 /**
  * Mengembalikan tanggal hari ini dalam format YYYY-MM-DD.
@@ -76,7 +111,7 @@ export function getTodayDateString(now: Date = new Date()): string {
 
 /**
  * Menentukan field mana yang boleh diubah berdasarkan status dan jenis turnamen:
- * - Liga: format selalu TERKUNCI (BO3); nama, tanggal, lokasi, season boleh diubah
+ * - Liga: format selalu TERKUNCI (BO3); nama, tanggal, lokasi, season boleh diubah; deckCount & seasonNumber hanya saat 'registration'
  * - Reguler registration: nama, tanggal, lokasi, format (BO1/BO3)
  * - Reguler running / finished: hanya nama, tanggal, lokasi; format TERKUNCI
  */
@@ -85,6 +120,7 @@ export function getEditableFieldsForStatus(
   tournamentType?: TournamentType
 ): TournamentEditablePermissions {
   if (tournamentType === 'league') {
+    const canEditDeckCount = status === 'registration';
     return {
       canEditName: true,
       canEditDate: true,
@@ -92,6 +128,9 @@ export function getEditableFieldsForStatus(
       canEditFormat: false,
       canEditSeason: true,
       canEditSeasonNumber: status === 'registration',
+      canEditDeckCount,
+      isDeckCountLocked: !canEditDeckCount,
+      deckCountLockReason: canEditDeckCount ? null : DECK_COUNT_LOCKED_REASON,
       isFormatLocked: true,
       formatLockReason: FORMAT_LEAGUE_LOCKED_REASON,
     };
@@ -105,6 +144,9 @@ export function getEditableFieldsForStatus(
       canEditFormat: true,
       canEditSeason: false,
       canEditSeasonNumber: false,
+      canEditDeckCount: false,
+      isDeckCountLocked: false,
+      deckCountLockReason: null,
       isFormatLocked: false,
       formatLockReason: null,
     };
@@ -117,6 +159,9 @@ export function getEditableFieldsForStatus(
     canEditFormat: false,
     canEditSeason: false,
     canEditSeasonNumber: false,
+    canEditDeckCount: false,
+    isDeckCountLocked: false,
+    deckCountLockReason: null,
     isFormatLocked: true,
     formatLockReason: FORMAT_LOCKED_REASON,
   };
@@ -134,6 +179,12 @@ export function validateTournamentFormInput(
   const isLeague = values.type === 'league';
   const format = values.format;
 
+  const resolvedDeckCount: LeagueDeckCount | undefined = isLeague
+    ? values.deckCount === 1
+      ? 1
+      : 2
+    : undefined;
+
   const baseSanitized: TournamentFormValues = isLeague
     ? {
         name: cleanName,
@@ -141,6 +192,7 @@ export function validateTournamentFormInput(
         location: cleanLocation,
         format,
         type: 'league',
+        deckCount: resolvedDeckCount,
         ...(values.season ? { season: values.season } : {}),
       }
     : {
@@ -180,6 +232,17 @@ export function validateTournamentFormInput(
         sanitized: baseSanitized,
       };
     }
+    if (
+      values.deckCount !== undefined &&
+      values.deckCount !== 1 &&
+      values.deckCount !== 2
+    ) {
+      return {
+        valid: false,
+        error: 'Jumlah deck liga harus 1 atau 2.',
+        sanitized: baseSanitized,
+      };
+    }
     const seasonRes = validateSeasonInput(values.season);
     if (!seasonRes.valid || !seasonRes.sanitized) {
       return {
@@ -197,6 +260,7 @@ export function validateTournamentFormInput(
         location: cleanLocation,
         format: 'BO3',
         type: 'league',
+        deckCount: values.deckCount === 1 ? 1 : 2,
         season: seasonRes.sanitized,
       },
     };
@@ -230,6 +294,7 @@ export function computeTournamentChanges(
   current: Pick<Tournament, 'name' | 'date' | 'location' | 'format' | 'status'> & {
     finalized?: boolean;
     type?: TournamentType;
+    deckCount?: LeagueDeckCount;
     season?: TournamentSeason;
   },
   input: TournamentFormValues
@@ -239,6 +304,7 @@ export function computeTournamentChanges(
     current.status,
     isLeague ? 'league' : 'regular'
   );
+  const oldDeckCount = getLeagueDeckCount(current);
   const lockedSeasonNumber =
     isLeague &&
     !permissions.canEditSeasonNumber &&
@@ -266,6 +332,9 @@ export function computeTournamentChanges(
         ...input,
         type: 'league',
         format: 'BO3',
+        deckCount: permissions.canEditDeckCount
+          ? input.deckCount ?? oldDeckCount
+          : oldDeckCount,
         season: effectiveSeason,
       }
     : {
@@ -292,7 +361,9 @@ export function computeTournamentChanges(
   const oldLocation = (current.location || '').trim();
   const oldFormat = current.format;
 
-  const updates: Partial<Pick<Tournament, 'name' | 'date' | 'location' | 'format' | 'season'>> = {};
+  const updates: Partial<
+    Pick<Tournament, 'name' | 'date' | 'location' | 'format' | 'season' | 'deckCount'>
+  > = {};
   const changes: TournamentFieldChange[] = [];
 
   if (sanitized.name !== oldName) {
@@ -354,6 +425,21 @@ export function computeTournamentChanges(
     }
   }
 
+  if (
+    isLeague &&
+    permissions.canEditDeckCount &&
+    sanitized.deckCount &&
+    sanitized.deckCount !== oldDeckCount
+  ) {
+    updates.deckCount = sanitized.deckCount;
+    changes.push({
+      field: 'deckCount',
+      label: 'Jumlah Deck',
+      oldValue: `${oldDeckCount} Deck`,
+      newValue: `${sanitized.deckCount} Deck`,
+    });
+  }
+
   const needsParticipationSync =
     Boolean(current.finalized) &&
     (updates.name !== undefined ||
@@ -394,7 +480,7 @@ export function formatAuditDiffSummary(changes: ReadonlyArray<TournamentFieldCha
  *   bulan dan tahun mengikuti tanggal baru (hari ini)
  */
 export function buildDuplicateTournamentDraft(
-  source: Pick<Tournament, 'name' | 'location' | 'format' | 'type' | 'season'>,
+  source: Pick<Tournament, 'name' | 'location' | 'format' | 'type' | 'season' | 'deckCount'>,
   todayDate?: string
 ): TournamentFormValues {
   const targetDate = todayDate || getTodayDateString();
@@ -411,6 +497,7 @@ export function buildDuplicateTournamentDraft(
       location: (source.location || '').trim(),
       format: 'BO3',
       type: 'league',
+      deckCount: getLeagueDeckCount(source),
       season: {
         number: prevNum + 1,
         month,
@@ -464,7 +551,11 @@ export function buildDuplicateTournamentPayload(
     location: validation.sanitized.location,
     format: validation.sanitized.format,
     ...(isLeague && validation.sanitized.season
-      ? { type: 'league' as const, season: validation.sanitized.season }
+      ? {
+          type: 'league' as const,
+          season: validation.sanitized.season,
+          deckCount: (validation.sanitized.deckCount === 1 ? 1 : 2) as LeagueDeckCount,
+        }
       : {}),
     status: 'registration',
     organizerId: actor.uid,

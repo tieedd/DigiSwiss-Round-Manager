@@ -449,3 +449,25 @@ test('ROUND EXPORT 6: Hasil Akhir Liga memuat 2 bagian (Peringkat Akhir + Klasem
   assert.ok(!regCsv.includes('Klasemen Swiss'));
   assert.ok(!regCsv.includes('Peringkat Akhir'));
 });
+
+test('ROUND EXPORT 7: Pairing Ronde X pada Liga 1 Deck menampilkan 1 deck per pemain tanpa pemisah &', () => {
+  const oneDeckMatches = [
+    {
+      id: 'm1', round: 1, stage: 'swiss', table: 1,
+      p1Id: 'p1', p2Id: 'p2', p1Name: 'Taichi', p2Name: 'Yamato',
+      p1Decks: [{ name: 'WarGreymon OTK', colors: ['Merah', 'Hitam'] }],
+      p2Decks: [{ name: 'MirageGaogamon', colors: ['Biru'] }],
+      p1Score: 2, p2Score: 1, status: 'confirmed', updatedAt: 1,
+    },
+  ];
+  const data = buildLeagueRoundPairingExportData(
+    { ...baseLeagueTournament, deckCount: 1 },
+    1,
+    oneDeckMatches
+  );
+  assert.equal(data.rows[0].p1Decks.length, 1);
+  assert.equal(data.rows[0].p2Decks.length, 1);
+  const text = generateLeagueRoundPairingText(data);
+  assert.ok(text.includes('Meja 1: Taichi (WarGreymon OTK (Merah, Hitam)) [Menang] (2 - 1) Yamato (MirageGaogamon (Biru))'));
+  assert.ok(!text.includes(' & '));
+});

@@ -1,15 +1,22 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { Tournament, TournamentFormat, TournamentType } from '../../types';
+import {
+  LeagueDeckCount,
+  Tournament,
+  TournamentFormat,
+  TournamentType,
+} from '../../types';
 import { BottomSheet } from '../common/BottomSheet';
 import { Button } from '../common/Button';
 import { Input } from '../common/Input';
 import {
   computeTournamentChanges,
+  getDeckCountChangeWarning,
   getEditableFieldsForStatus,
   getTodayDateString,
   TournamentFormValues,
   validateTournamentFormInput,
 } from '../../utils/tournamentEditLogic';
+import { getLeagueDeckCount } from '../../utils/leagueDeckLogic';
 import {
   checkUniqueLeagueSeasonNumber,
   computeNextSeasonNumber,
@@ -18,7 +25,7 @@ import {
   getTournamentType,
   INDONESIAN_MONTH_OPTIONS,
 } from '../../utils/seasonLogic';
-import { ArrowRight, Copy, Lock, Trophy } from 'lucide-react';
+import { AlertTriangle, ArrowRight, Copy, Lock, Trophy } from 'lucide-react';
 
 export type TournamentFormMode = 'create' | 'edit' | 'duplicate';
 
@@ -32,6 +39,7 @@ export interface TournamentFormSheetProps {
   >;
   initialValues?: Partial<TournamentFormValues>;
   sourceTournament?: Tournament | null;
+  hasFilledLeagueDecks?: boolean;
   isLoading?: boolean;
   errorMessage?: string;
   zIndexClass?: string;
@@ -47,6 +55,7 @@ export const TournamentFormSheet: React.FC<TournamentFormSheetProps> = ({
   existingTournaments = [],
   initialValues,
   sourceTournament,
+  hasFilledLeagueDecks = false,
   isLoading = false,
   errorMessage = '',
   zIndexClass = 'z-50',
@@ -73,6 +82,7 @@ export const TournamentFormSheet: React.FC<TournamentFormSheetProps> = ({
   const [date, setDate] = useState(() => getTodayDateString());
   const [location, setLocation] = useState('');
   const [format, setFormat] = useState<TournamentFormat>('BO3');
+  const [deckCount, setDeckCount] = useState<LeagueDeckCount>(2);
 
   // State khusus Season (Turnamen Liga)
   const [seasonNumberStr, setSeasonNumberStr] = useState('1');
@@ -119,17 +129,25 @@ export const TournamentFormSheet: React.FC<TournamentFormSheetProps> = ({
 
     if (isLeague) {
       const fromDate = extractYearMonthFromDate(initDate);
-      if (mode === 'edit' && sourceTournament?.season) {
-        setSeasonNumberStr(String(sourceTournament.season.number));
-        setSeasonMonth(sourceTournament.season.month);
-        setSeasonYearStr(String(sourceTournament.season.year));
+      if (mode === 'edit' && sourceTournament) {
+        setDeckCount(getLeagueDeckCount(sourceTournament));
+        if (sourceTournament.season) {
+          setSeasonNumberStr(String(sourceTournament.season.number));
+          setSeasonMonth(sourceTournament.season.month);
+          setSeasonYearStr(String(sourceTournament.season.year));
+        }
       } else {
+        setDeckCount(
+          initialValues?.deckCount ??
+            (sourceTournament ? getLeagueDeckCount(sourceTournament) : 2)
+        );
         setSeasonNumberStr(String(autoNextSeasonNumber));
         setSeasonMonth(initialValues?.season?.month ?? fromDate.month);
         setSeasonYearStr(String(initialValues?.season?.year ?? fromDate.year));
       }
       setMonthYearManual(mode === 'edit');
     } else {
+      setDeckCount(2);
       setMonthYearManual(false);
     }
 
@@ -139,10 +157,12 @@ export const TournamentFormSheet: React.FC<TournamentFormSheetProps> = ({
     mode,
     resolvedType,
     sourceTournament?.id,
+    sourceTournament?.deckCount,
     initialValues?.name,
     initialValues?.date,
     initialValues?.location,
     initialValues?.format,
+    initialValues?.deckCount,
     initialValues?.season?.month,
     initialValues?.season?.year,
   ]);
@@ -182,9 +202,21 @@ export const TournamentFormSheet: React.FC<TournamentFormSheetProps> = ({
       date,
       location,
       format: isLeague ? 'BO3' : format,
-      ...(isLeague ? { type: 'league' as const, season: parsedSeason } : {}),
+      ...(isLeague
+        ? { type: 'league' as const, deckCount, season: parsedSeason }
+        : {}),
     });
-  }, [mode, sourceTournament, name, date, location, format, isLeague, parsedSeason]);
+  }, [
+    mode,
+    sourceTournament,
+    name,
+    date,
+    location,
+    format,
+    isLeague,
+    deckCount,
+    parsedSeason,
+  ]);
 
   const handleNameChange = (nextName: string) => {
     setName(nextName);
@@ -214,7 +246,9 @@ export const TournamentFormSheet: React.FC<TournamentFormSheetProps> = ({
         : permissions.canEditFormat
         ? format
         : sourceTournament?.format || format,
-      ...(isLeague ? { type: 'league' as const, season: parsedSeason } : {}),
+      ...(isLeague
+        ? { type: 'league' as const, deckCount, season: parsedSeason }
+        : {}),
     };
 
     const validation = validateTournamentFormInput(values);
@@ -445,6 +479,79 @@ export const TournamentFormSheet: React.FC<TournamentFormSheetProps> = ({
                 Nomor season masih dapat diubah selama berstatus Pendaftaran dan harus unik di antara liga milik organizer.
               </p>
             )}
+          </div>
+        )}
+
+        {/* Pilihan Jumlah Deck Liga (1 atau 2 Deck) */}
+        {isLeague && (
+          <div className="flex flex-col gap-1.5">
+            <div className="flex items-center justify-between">
+              <label className="text-caption font-medium text-dark-text">
+                Jumlah Deck Liga
+              </label>
+              {permissions.isDeckCountLocked && (
+                <span className="inline-flex items-center gap-1 text-[11px] text-status-yellow font-medium">
+                  <Lock size={12} />
+                  Terkunci
+                </span>
+              )}
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                disabled={isLoading || !permissions.canEditDeckCount}
+                onClick={() => {
+                  if (permissions.canEditDeckCount) setDeckCount(2);
+                }}
+                className={`min-h-[44px] rounded-btn border text-caption font-medium transition-colors disabled:opacity-60 disabled:cursor-not-allowed ${
+                  deckCount === 2
+                    ? 'border-accent bg-accent/10 text-accent font-semibold'
+                    : 'border-dark-border bg-dark-surface-high text-dark-muted hover:text-dark-text'
+                }`}
+              >
+                2 Deck
+              </button>
+              <button
+                type="button"
+                disabled={isLoading || !permissions.canEditDeckCount}
+                onClick={() => {
+                  if (permissions.canEditDeckCount) setDeckCount(1);
+                }}
+                className={`min-h-[44px] rounded-btn border text-caption font-medium transition-colors disabled:opacity-60 disabled:cursor-not-allowed ${
+                  deckCount === 1
+                    ? 'border-accent bg-accent/10 text-accent font-semibold'
+                    : 'border-dark-border bg-dark-surface-high text-dark-muted hover:text-dark-text'
+                }`}
+              >
+                1 Deck
+              </button>
+            </div>
+            {permissions.isDeckCountLocked && permissions.deckCountLockReason ? (
+              <p className="text-[11px] text-status-yellow mt-0.5 flex items-start gap-1">
+                <Lock size={12} className="flex-shrink-0 mt-0.5" />
+                <span>{permissions.deckCountLockReason}</span>
+              </p>
+            ) : (
+              <p className="text-[11px] text-dark-muted mt-0.5">
+                2 deck: skor per game dengan pemilihan deck. 1 deck: input skor biasa seperti turnamen reguler.
+              </p>
+            )}
+            {mode === 'edit' &&
+              sourceTournament &&
+              (() => {
+                const warning = getDeckCountChangeWarning(
+                  deckCount,
+                  getLeagueDeckCount(sourceTournament),
+                  Boolean(hasFilledLeagueDecks)
+                );
+                if (!warning) return null;
+                return (
+                  <div className="p-2 rounded-btn bg-status-yellow/10 border border-status-yellow/30 text-[11px] text-status-yellow flex items-start gap-1.5">
+                    <AlertTriangle size={13} className="flex-shrink-0 mt-0.5" />
+                    <span>{warning}</span>
+                  </div>
+                );
+              })()}
           </div>
         )}
 

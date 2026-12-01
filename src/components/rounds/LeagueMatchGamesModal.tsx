@@ -55,7 +55,15 @@ export const LeagueMatchGamesModal: React.FC<LeagueMatchGamesModalProps> = ({
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  const isVisible = isOpen && Boolean(match && match.p1Decks && match.p2Decks);
+  const isVisible =
+    isOpen &&
+    Boolean(
+      match &&
+        match.p1Decks &&
+        match.p1Decks.length === 2 &&
+        match.p2Decks &&
+        match.p2Decks.length === 2
+    );
   const { maxHeightCss } = useVisibleViewportHeight(isVisible);
 
   useBackLayer(
@@ -90,7 +98,16 @@ export const LeagueMatchGamesModal: React.FC<LeagueMatchGamesModalProps> = ({
     setSaving(false);
   }, [isOpen, match?.id]);
 
-  if (!isOpen || !match || !match.p1Decks || !match.p2Decks) return null;
+  if (
+    !isOpen ||
+    !match ||
+    !match.p1Decks ||
+    match.p1Decks.length !== 2 ||
+    !match.p2Decks ||
+    match.p2Decks.length !== 2
+  ) {
+    return null;
+  }
 
   const p1Decks = match.p1Decks;
   const p2Decks = match.p2Decks;

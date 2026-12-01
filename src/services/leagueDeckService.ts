@@ -6,7 +6,11 @@ import {
   setDoc,
 } from 'firebase/firestore';
 import { db } from '../firebaseConfig';
-import type { LeagueDeckEntry, LeaguePlayerDecks } from '../types';
+import type {
+  LeagueDeckCount,
+  LeagueDeckEntry,
+  LeaguePlayerDecks,
+} from '../types';
 import { recordAuditLog } from './authService';
 import {
   formatLeagueDecksAuditSummary,
@@ -14,7 +18,7 @@ import {
 } from '../utils/leagueDeckLogic';
 
 /**
- * Membaca dokumen 2 deck privat milik peserta tertentu di subkoleksi tournaments/{tid}/decks/{pid}.
+ * Membaca dokumen deck liga privat milik peserta tertentu di subkoleksi tournaments/{tid}/decks/{pid}.
  */
 export async function getPlayerLeagueDecks(
   tournamentId: string,
@@ -28,7 +32,7 @@ export async function getPlayerLeagueDecks(
 }
 
 /**
- * Mengambil seluruh dokumen 2 deck peserta untuk organizer pemilik atau admin.
+ * Mengambil seluruh dokumen deck liga peserta untuk organizer pemilik atau admin.
  * Pemain biasa tidak boleh memanggil fungsi ini (diblokir oleh Firestore rules).
  */
 export async function getAllTournamentLeagueDecks(
@@ -46,18 +50,41 @@ export async function getAllTournamentLeagueDecks(
 }
 
 /**
- * Menyimpan 2 deck milik pemain sendiri saat turnamen berstatus 'registration'.
+ * Menyimpan 1 atau 2 deck milik pemain sendiri saat turnamen berstatus 'registration'.
  * Field `revealedTo` dijaga tetap kosong saat create atau sama dengan sebelumnya saat update.
  */
 export async function savePlayerOwnLeagueDecks(
   tournamentId: string,
   playerId: string,
+  decks: ReadonlyArray<LeagueDeckEntry>,
+  deckCount?: LeagueDeckCount
+): Promise<LeaguePlayerDecks>;
+export async function savePlayerOwnLeagueDecks(
+  tournamentId: string,
+  playerId: string,
   deck1: LeagueDeckEntry,
   deck2: LeagueDeckEntry
+): Promise<LeaguePlayerDecks>;
+export async function savePlayerOwnLeagueDecks(
+  tournamentId: string,
+  playerId: string,
+  decksOrDeck1: ReadonlyArray<LeagueDeckEntry> | LeagueDeckEntry,
+  deckCountOrDeck2?: LeagueDeckCount | LeagueDeckEntry
 ): Promise<LeaguePlayerDecks> {
-  const validation = validateLeagueDecksSubmission(deck1, deck2);
+  const resolvedCount: LeagueDeckCount = Array.isArray(decksOrDeck1)
+    ? deckCountOrDeck2 === 1
+      ? 1
+      : 2
+    : 2;
+  const decksList: ReadonlyArray<LeagueDeckEntry> = Array.isArray(decksOrDeck1)
+    ? decksOrDeck1
+    : [decksOrDeck1, deckCountOrDeck2 as LeagueDeckEntry];
+
+  const validation = validateLeagueDecksSubmission(decksList, resolvedCount);
   if (!validation.valid || !validation.sanitized) {
-    throw new Error(validation.error || 'Data 2 deck liga tidak valid.');
+    throw new Error(
+      validation.error || `Data ${resolvedCount} deck liga tidak valid.`
+    );
   }
 
   const deckRef = doc(db, 'tournaments', tournamentId, 'decks', playerId);
@@ -86,19 +113,48 @@ export async function savePlayerOwnLeagueDecks(
 }
 
 /**
- * Organizer pemilik atau admin mengisi/mengoreksi 2 deck peserta mana pun (termasuk setelah turnamen dimulai)
- * dan mencatat audit log DECK_EDITED dengan nilai lama dan baru.
+ * Organizer pemilik atau admin mengisi/mengoreksi 1 atau 2 deck peserta mana pun
+ * (termasuk setelah turnamen dimulai) dan mencatat audit log DECK_EDITED dengan nilai lama dan baru.
  */
+export async function saveParticipantLeagueDecksByOrganizer(
+  tournamentId: string,
+  player: { id: string; name: string },
+  decks: ReadonlyArray<LeagueDeckEntry>,
+  actor: { uid: string; name: string },
+  deckCount?: LeagueDeckCount
+): Promise<LeaguePlayerDecks>;
 export async function saveParticipantLeagueDecksByOrganizer(
   tournamentId: string,
   player: { id: string; name: string },
   deck1: LeagueDeckEntry,
   deck2: LeagueDeckEntry,
   actor: { uid: string; name: string }
+): Promise<LeaguePlayerDecks>;
+export async function saveParticipantLeagueDecksByOrganizer(
+  tournamentId: string,
+  player: { id: string; name: string },
+  decksOrDeck1: ReadonlyArray<LeagueDeckEntry> | LeagueDeckEntry,
+  actorOrDeck2: { uid: string; name: string } | LeagueDeckEntry,
+  maybeActorOrDeckCount?: { uid: string; name: string } | LeagueDeckCount
 ): Promise<LeaguePlayerDecks> {
-  const validation = validateLeagueDecksSubmission(deck1, deck2);
+  const isArrayCall = Array.isArray(decksOrDeck1);
+  const resolvedCount: LeagueDeckCount = isArrayCall
+    ? maybeActorOrDeckCount === 1
+      ? 1
+      : 2
+    : 2;
+  const decksList: ReadonlyArray<LeagueDeckEntry> = isArrayCall
+    ? (decksOrDeck1 as ReadonlyArray<LeagueDeckEntry>)
+    : [decksOrDeck1 as LeagueDeckEntry, actorOrDeck2 as LeagueDeckEntry];
+  const actor = (isArrayCall
+    ? actorOrDeck2
+    : maybeActorOrDeckCount) as { uid: string; name: string };
+
+  const validation = validateLeagueDecksSubmission(decksList, resolvedCount);
   if (!validation.valid || !validation.sanitized) {
-    throw new Error(validation.error || 'Data 2 deck liga tidak valid.');
+    throw new Error(
+      validation.error || `Data ${resolvedCount} deck liga tidak valid.`
+    );
   }
 
   const deckRef = doc(db, 'tournaments', tournamentId, 'decks', player.id);
@@ -107,7 +163,7 @@ export async function saveParticipantLeagueDecksByOrganizer(
     ? (existingSnap.data() as Partial<LeaguePlayerDecks>)
     : null;
 
-  const oldSummary = formatLeagueDecksAuditSummary(existingData);
+  const oldSummary = formatLeagueDecksAuditSummary(existingData, resolvedCount);
   const preservedRevealedTo = Array.isArray(existingData?.revealedTo)
     ? existingData!.revealedTo
     : [];
@@ -120,7 +176,7 @@ export async function saveParticipantLeagueDecksByOrganizer(
 
   await setDoc(deckRef, payload);
 
-  const newSummary = formatLeagueDecksAuditSummary(payload);
+  const newSummary = formatLeagueDecksAuditSummary(payload, resolvedCount);
   await recordAuditLog(
     actor.uid,
     actor.name,

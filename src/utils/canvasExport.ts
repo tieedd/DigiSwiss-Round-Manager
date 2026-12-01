@@ -134,9 +134,9 @@ export function exportStandingsToImage(
         (typeof p.topCutWins === 'number' && p.topCutWins > 0) ||
         (typeof p.topCutLosses === 'number' && p.topCutLosses > 0)
     );
-  const hasTwoDeckRows =
-    isLeague ||
-    parts.slice(0, totalRows).some((p) => Array.isArray(p.decks) && p.decks.length > 0);
+  const hasTwoDeckRows = parts
+    .slice(0, totalRows)
+    .some((p) => Array.isArray(p.decks) && p.decks.length >= 2);
   const width = 1000;
   const rowHeight = hasTwoDeckRows ? 56 : 44;
   const section1LabelHeight = isLeague ? 28 : 0;
@@ -372,7 +372,17 @@ export function exportStandingsToImage(
       ? p.decks.filter((d) => d && d.name && d.name.trim().length > 0)
       : [];
 
-    if (leagueDecks.length > 0) {
+    if (leagueDecks.length === 1) {
+      drawSingleDeckLine(
+        leagueDecks[0].name,
+        leagueDecks[0].colors,
+        textMidY,
+        currentY + (hasTwoDeckRows ? 28 : 22),
+        rowBg,
+        13,
+        7
+      );
+    } else if (leagueDecks.length >= 2) {
       if (leagueDecks[0]) {
         drawSingleDeckLine(
           leagueDecks[0].name,

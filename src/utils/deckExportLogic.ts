@@ -236,6 +236,7 @@ export interface GenerateStandingsCsvOptions {
   seasonLabel?: string | null;
   isLeague?: boolean;
   hasTopCut?: boolean;
+  deckCount?: 1 | 2;
 }
 
 /**
@@ -263,12 +264,24 @@ export function generateStandingsCsv(
       Boolean(resolvedSeason) ||
       participations.some((p) => Array.isArray(p.decks) && p.decks.length > 0));
 
+  const effectiveLeagueDeckCount: 1 | 2 =
+    options?.deckCount === 1
+      ? 1
+      : options?.deckCount === 2
+      ? 2
+      : participations.some((p) => Array.isArray(p.decks) && p.decks.length === 1) &&
+        participations.every((p) => !p.decks || p.decks.length <= 1)
+      ? 1
+      : 2;
+
   const headers = [
     'Peringkat',
     'Nama Pemain',
     'Tipe Peserta',
     ...(resolvedLeague
-      ? ['Deck 1', 'Warna Deck 1', 'Deck 2', 'Warna Deck 2']
+      ? effectiveLeagueDeckCount === 1
+        ? ['Deck 1', 'Warna Deck 1']
+        : ['Deck 1', 'Warna Deck 1', 'Deck 2', 'Warna Deck 2']
       : ['Nama Deck', 'Warna Deck']),
     'Total Poin',
     'Match W',
@@ -305,6 +318,12 @@ export function generateStandingsCsv(
               : p.deckName?.trim()
               ? { name: p.deckName.trim(), colors: p.deckColors || [] }
               : undefined;
+          if (effectiveLeagueDeckCount === 1) {
+            return [
+              escapeCsv(d1?.name?.trim() || '-'),
+              escapeCsv(d1?.colors && d1.colors.length > 0 ? d1.colors.join('/') : '-')
+            ];
+          }
           const d2 = p.decks?.[1] && p.decks[1].name?.trim() ? p.decks[1] : undefined;
           return [
             escapeCsv(d1?.name?.trim() || '-'),

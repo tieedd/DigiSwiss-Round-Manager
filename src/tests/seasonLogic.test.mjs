@@ -343,6 +343,7 @@ test('LIGA 6: edit & duplikat Turnamen Liga (format terkunci BO3, nomor season t
     location: 'Jakarta',
     format: 'BO3',
     type: 'league',
+    deckCount: 2,
     season: { number: 3, month: 12, year: 2026 },
   });
 

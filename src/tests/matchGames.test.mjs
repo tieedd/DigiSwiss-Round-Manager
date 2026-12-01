@@ -304,3 +304,60 @@ test('MATCH GAMES 7: Ringkasan audit log KOREKSI_SKOR_PERTANDINGAN menyertakan p
   assert.equal(auditValues.oldValue, '0 - 0 (pending)');
   assert.match(auditValues.newValue, /^2 - 1 \(confirmed\) \| G1:/);
 });
+
+test('MATCH GAMES 8: Liga 1 Deck melampirkan snapshot 1 deck, tidak memakai input skor per game, dan menolak peserta tanpa 1 deck valid', () => {
+  const deckMap = new Map([
+    [
+      'u1',
+      {
+        decks: [{ name: 'WarGreymon OTK', colors: ['Merah'] }],
+        revealedTo: [],
+        updatedAt: 1000,
+      },
+    ],
+    [
+      'u2',
+      {
+        decks: [{ name: 'MirageGaogamon', colors: ['Biru'] }],
+        revealedTo: [],
+        updatedAt: 1000,
+      },
+    ],
+    [
+      'u3',
+      {
+        decks: [{ name: 'Beelzemon', colors: ['Ungu'] }],
+        revealedTo: [],
+        updatedAt: 1000,
+      },
+    ],
+  ]);
+
+  const enriched = attachLeagueDecksToPairingDrafts(
+    [
+      { table: 1, p1Id: 'u1', p2Id: 'u2', p1Name: 'Andi', p2Name: 'Budi' },
+      { table: 2, p1Id: 'u3', p2Id: null, p1Name: 'Citra', p2Name: 'BYE' },
+    ],
+    deckMap,
+    1
+  );
+
+  assert.equal(enriched[0].p1Decks?.length, 1);
+  assert.equal(enriched[0].p2Decks?.length, 1);
+  assert.equal(enriched[0].p1Decks?.[0].name, 'WarGreymon OTK');
+  assert.equal(enriched[0].p2Decks?.[0].name, 'MirageGaogamon');
+  // Match 1 deck tidak menggunakan alur per-game 2 deck
+  assert.equal(isLeaguePerGameMatch(enriched[0]), false);
+  // Match BYE tetap tanpa snapshot
+  assert.equal('p1Decks' in enriched[1], false);
+
+  assert.throws(
+    () =>
+      attachLeagueDecksToPairingDrafts(
+        [{ table: 1, p1Id: 'u1', p2Id: 'u4', p1Name: 'Andi', p2Name: 'Dodi' }],
+        deckMap,
+        1
+      ),
+    /1 deck valid/i
+  );
+});

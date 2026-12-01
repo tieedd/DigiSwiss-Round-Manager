@@ -6,6 +6,7 @@ import {
   formatParticipationDecksInlineNames,
   formatParticipationDecksText,
   getParticipationDecksList,
+  hasValidParticipationDecks,
   hasValidParticipationTwoDecks,
   isLeagueParticipation,
   mergePlayerDeckHistory,
@@ -195,6 +196,7 @@ test('LIGA FINAL 3: Penggabungan riwayat deck menyertakan kedua deck Liga dan de
       tournamentName: 'Jakarta League S2',
       date: '2026-11-15',
       tournamentType: 'league',
+      season: { number: 2, month: 11, year: 2026 },
       deckName: '',
       deckColors: [],
       decks: [
@@ -390,4 +392,109 @@ test('LIGA FINAL 6: Statistik Player, Organizer, dan Admin menghitung 2 deck Lig
   assert.equal(aStats.totalParticipations, 1);
   assert.equal(aStats.topDecksGlobal.length, 2);
   assert.equal(aStats.colorDistributionGlobal.length, 3);
+});
+
+test('LIGA FINAL 7: Mode 1 Deck (finalisasi, sync, ekspor CSV 2 kolom deck, ekspor teks, & statistik)', () => {
+  const singleDeckDocs = new Map([
+    [
+      'p1',
+      {
+        decks: [{ name: 'Alphamon', colors: ['Hitam', 'Kuning'] }],
+        revealedTo: [],
+        updatedAt: 1000,
+      },
+    ],
+  ]);
+
+  const { assignedDecksMap, missingPlayers } = buildLeagueFinalDecksAssignment(
+    [
+      { playerId: 'p1', playerName: 'Taichi' },
+      { playerId: 'p2', playerName: 'Yamato' },
+    ],
+    singleDeckDocs,
+    1
+  );
+  assert.equal(assignedDecksMap.size, 1);
+  assert.deepEqual(assignedDecksMap.get('p1'), [
+    { name: 'Alphamon', colors: ['Hitam', 'Kuning'] },
+  ]);
+  assert.equal(missingPlayers.length, 1);
+  assert.equal(missingPlayers[0].playerId, 'p2');
+
+  const oneDeckPart = {
+    id: 'lg1_p1',
+    tournamentId: 'lg1',
+    tournamentName: 'Jakarta League 1-Deck',
+    date: '2026-11-25',
+    format: 'BO3',
+    tournamentType: 'league',
+    season: { number: 4, month: 11, year: 2026 },
+    playerId: 'p1',
+    uid: 'u1',
+    organizerId: 'org1',
+    name: 'Taichi',
+    rank: 1,
+    wins: 3,
+    losses: 0,
+    gamesWon: 6,
+    gamesLost: 1,
+    points: 9,
+    omw: 66.7,
+    gw: 85.7,
+    ogw: 60,
+    deckName: '',
+    deckColors: [],
+    decks: [{ name: 'Alphamon', colors: ['Hitam', 'Kuning'] }],
+    createdAt: 4000,
+  };
+
+  assert.equal(isLeagueParticipation(oneDeckPart), true);
+  assert.equal(hasValidParticipationDecks(oneDeckPart, 1), true);
+  assert.equal(hasValidParticipationDecks(oneDeckPart, 2), false);
+  assert.deepEqual(getParticipationDecksList(oneDeckPart, 1), [
+    { name: 'Alphamon', colors: ['Hitam', 'Kuning'] },
+  ]);
+  assert.equal(formatParticipationDecksInlineNames(oneDeckPart), 'Alphamon');
+  assert.equal(
+    formatParticipationDecksText(oneDeckPart, formatDeckColorsEmoji),
+    'Alphamon (Hitam, Kuning)'
+  );
+
+  // Sync detection pada mode 1 deck: oneDeckPart sudah valid, partKosong perlu sync
+  const partKosong = { ...oneDeckPart, id: 'lg1_p1_empty', decks: undefined };
+  const syncRes = detectLeagueParticipationsNeedingSync(
+    [oneDeckPart, partKosong],
+    singleDeckDocs,
+    { deckCount: 1 }
+  );
+  assert.equal(syncRes.unfilledCount, 1);
+  assert.equal(syncRes.needingSync.length, 1);
+  assert.equal(syncRes.needingSync[0].decks.length, 1);
+
+  // Ekspor CSV mode 1 deck hanya mengeluarkan Deck 1 & Warna Deck 1 (tanpa Deck 2)
+  const csv1 = generateStandingsCsv('Jakarta League 1-Deck', [oneDeckPart], {
+    seasonLabel: 'SEASON 4 NOVEMBER 2026',
+    isLeague: true,
+    deckCount: 1,
+  });
+  assert.ok(csv1.includes('Peringkat,Nama Pemain,Tipe Peserta,Deck 1,Warna Deck 1,'));
+  assert.ok(!csv1.includes('Deck 2'));
+  assert.ok(csv1.includes('"Alphamon","Hitam/Kuning"'));
+
+  const text1 = generateStandingsText({
+    tournamentName: 'Jakarta League 1-Deck',
+    tournamentDate: '2026-11-25',
+    format: 'BO3',
+    participations: [oneDeckPart],
+    seasonLabel: 'SEASON 4 NOVEMBER 2026',
+    isLeague: true,
+  });
+  assert.ok(text1.includes('Deck: Alphamon (Hitam, Kuning)'));
+  assert.ok(!text1.includes(' & '));
+
+  // Statistik menghitung 1 deck tanpa error & tanpa menggandakan turnamen
+  const pStats = calculatePlayerStats([oneDeckPart]);
+  assert.equal(pStats.totalTournaments, 1);
+  assert.equal(pStats.deckStats.length, 1);
+  assert.equal(pStats.deckStats[0].deckName, 'Alphamon');
 });
