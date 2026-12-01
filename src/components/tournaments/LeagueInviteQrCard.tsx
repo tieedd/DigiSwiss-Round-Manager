@@ -21,6 +21,7 @@ import {
   shouldShowLegacyInviteRegenerateWarning,
 } from '../../utils/leagueInviteLogic';
 import { formatSeasonLabel } from '../../utils/seasonLogic';
+import { isRegistrationClosed } from '../../utils/leagueRegistrationLogic';
 import {
   buildLeagueInviteQrFileName,
   buildLeagueInviteShareCaption,
@@ -41,11 +42,13 @@ import {
 interface LeagueInviteQrCardProps {
   tournament: Tournament;
   actor: { uid: string; name: string };
+  refreshKey?: number;
 }
 
 export const LeagueInviteQrCard: React.FC<LeagueInviteQrCardProps> = ({
   tournament,
   actor,
+  refreshKey = 0,
 }) => {
   const { success: showToastSuccess, error: showToastError } = useToast();
   const [invites, setInvites] = useState<LeagueInvite[]>([]);
@@ -55,7 +58,13 @@ export const LeagueInviteQrCard: React.FC<LeagueInviteQrCardProps> = ({
   const [copiedTarget, setCopiedTarget] = useState<'code' | 'qr' | null>(null);
   const [regenerateConfirmOpen, setRegenerateConfirmOpen] = useState(false);
   const [sharingQr, setSharingQr] = useState(false);
+  const [nowMs, setNowMs] = useState(() => Date.now());
   const canShareImage = isShareImageSupportedNative();
+
+  useEffect(() => {
+    const timer = setInterval(() => setNowMs(Date.now()), 30000);
+    return () => clearInterval(timer);
+  }, []);
 
   const loadInvites = async () => {
     setLoading(true);
@@ -76,7 +85,9 @@ export const LeagueInviteQrCard: React.FC<LeagueInviteQrCardProps> = ({
 
   useEffect(() => {
     loadInvites();
-  }, [tournament.id, tournament.organizerId]);
+  }, [tournament.id, tournament.organizerId, tournament.registrationClosed, refreshKey]);
+
+  const regClosed = isRegistrationClosed(tournament, nowMs);
 
   const currentInvite = useMemo(() => {
     return invites.find((i) => i.active) || invites[0] || null;
@@ -170,7 +181,7 @@ export const LeagueInviteQrCard: React.FC<LeagueInviteQrCardProps> = ({
   };
 
   const handleShareQr = async () => {
-    if (!currentInvite || !currentInvite.active || sharingQr || actionLoading) {
+    if (!currentInvite || !currentInvite.active || regClosed || sharingQr || actionLoading) {
       return;
     }
     setSharingQr(true);
@@ -234,12 +245,16 @@ export const LeagueInviteQrCard: React.FC<LeagueInviteQrCardProps> = ({
         )}
       </div>
 
-      {tournament.status !== 'registration' && (
+      {tournament.status !== 'registration' ? (
         <div className="p-2.5 rounded-btn bg-dark-surface-high border border-dark-border text-[11px] text-dark-muted">
           Pendaftaran otomatis tertutup karena turnamen{' '}
           {tournament.status === 'running' ? 'sedang berjalan' : 'sudah selesai'}.
         </div>
-      )}
+      ) : regClosed ? (
+        <div className="p-2.5 rounded-btn bg-status-yellow/10 border border-status-yellow/30 text-[11px] text-status-yellow">
+          Pendaftaran ditutup — berbagi QR dinonaktifkan. Gunakan tombol &ldquo;Buka Kembali&rdquo; pada kartu Pendaftaran Liga untuk membuat kode dan QR baru.
+        </div>
+      ) : null}
 
       {shouldShowLegacyInviteRegenerateWarning(currentInvite) && (
         <div className="p-2.5 rounded-btn bg-status-yellow/10 border border-status-yellow/30 text-[11px] text-status-yellow flex items-start gap-2">
@@ -361,11 +376,13 @@ export const LeagueInviteQrCard: React.FC<LeagueInviteQrCardProps> = ({
                     variant="primary"
                     className="!min-h-[34px] !px-2.5 !text-[11px]"
                     isLoading={sharingQr}
-                    disabled={!currentInvite.active || actionLoading || sharingQr}
+                    disabled={regClosed || !currentInvite.active || actionLoading || sharingQr}
                     onClick={handleShareQr}
                     icon={<Share2 size={13} />}
                     title={
-                      currentInvite.active
+                      regClosed
+                        ? 'Pendaftaran ditutup — berbagi QR dinonaktifkan'
+                        : currentInvite.active
                         ? 'Bagikan Kartu QR sebagai gambar PNG'
                         : 'Aktifkan kode undangan untuk membagikan QR'
                     }
@@ -374,6 +391,11 @@ export const LeagueInviteQrCard: React.FC<LeagueInviteQrCardProps> = ({
                   </Button>
                 )}
               </div>
+              {regClosed && (
+                <p className="text-[11px] text-dark-muted">
+                  Pendaftaran ditutup — berbagi QR dinonaktifkan.
+                </p>
+              )}
             </div>
           </div>
 

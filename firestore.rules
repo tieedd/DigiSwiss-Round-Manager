@@ -100,6 +100,12 @@ service cloud.firestore {
         (!('appVersion' in data) || (data.appVersion is string && data.appVersion.size() <= 64));
     }
 
+    function registrationOpen(tid) {
+      let t = get(/databases/$(database)/documents/tournaments/$(tid)).data;
+      return t.get('registrationClosed', false) != true &&
+        (t.get('registrationClosesAt', null) == null || request.time.toMillis() < t.registrationClosesAt);
+    }
+
     // 1. Koleksi Pengguna: users/{uid}
     match /users/{uid} {
       allow read: if isAuthenticated() && (request.auth.uid == uid || isAdmin());
@@ -211,11 +217,13 @@ service cloud.firestore {
         request.resource.data.organizerId == request.auth.uid &&
         request.resource.data.status == 'registration' &&
         request.resource.data.format in ['BO1', 'BO3'] &&
-        (!('deckCount' in request.resource.data) || request.resource.data.deckCount in [1, 2]);
+        (!('deckCount' in request.resource.data) || request.resource.data.deckCount in [1, 2]) &&
+        (!('roundMode' in request.resource.data) || request.resource.data.roundMode in ['auto', 'manual']);
 
       // Pembaruan: Organizer pemilik turnamen boleh mengubah status atau data turnamennya; Admin juga boleh
       allow update: if isCurrentUserActive() &&
         (!('deckCount' in request.resource.data) || request.resource.data.deckCount in [1, 2]) &&
+        (!('roundMode' in request.resource.data) || request.resource.data.roundMode in ['auto', 'manual']) &&
         (
           request.resource.data.get('deckCount', 2) == resource.data.get('deckCount', 2) ||
           resource.data.status == 'registration'
@@ -248,6 +256,7 @@ service cloud.firestore {
             get(/databases/$(database)/documents/tournaments/$(tid)).data.get('type', 'regular') == 'league' &&
             pid == request.auth.uid &&
             get(/databases/$(database)/documents/tournaments/$(tid)).data.status == 'registration' &&
+            registrationOpen(tid) &&
             request.resource.data.uid == request.auth.uid &&
             request.resource.data.manual == false &&
             request.resource.data.status == 'accepted' &&
@@ -257,6 +266,7 @@ service cloud.firestore {
           (
             (get(/databases/$(database)/documents/tournaments/$(tid)).data.organizerId == request.auth.uid || isAdmin()) &&
             get(/databases/$(database)/documents/tournaments/$(tid)).data.status == 'registration' &&
+            registrationOpen(tid) &&
             request.resource.data.status == 'accepted' &&
             (
               (request.resource.data.manual == true && request.resource.data.uid == null) ||
@@ -295,6 +305,7 @@ service cloud.firestore {
           pid == request.auth.uid &&
           get(/databases/$(database)/documents/tournaments/$(tid)).data.get('type', 'regular') == 'league' &&
           get(/databases/$(database)/documents/tournaments/$(tid)).data.status == 'registration' &&
+          registrationOpen(tid) &&
           ('inviteCode' in request.resource.data) &&
           request.resource.data.inviteCode is string &&
           exists(/databases/$(database)/documents/leagueInvites/$(request.resource.data.inviteCode)) &&

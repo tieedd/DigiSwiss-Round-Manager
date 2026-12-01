@@ -297,3 +297,46 @@ test('INVITE 11: checkInviteMatchesTournament memeriksa kecocokan turnamen yang 
   assert.equal(mismatch.error, 'Kode ini milik liga Liga Beta, bukan Liga Alfa.');
 });
 
+test('INVITE 12: validateLeagueInviteForRegistration menolak undangan saat pendaftaran liga ditutup manual atau melewati registrationClosesAt', () => {
+  const closedManual = validateLeagueInviteForRegistration({
+    rawCode: 'K7P9M2WX',
+    invite: { code: 'K7P9M2WX', tournamentId: 't_league', active: false },
+    tournament: {
+      id: 't_league',
+      type: 'league',
+      status: 'registration',
+      registrationClosed: true,
+    },
+    now: 1700000000000,
+  });
+  assert.equal(closedManual.valid, false);
+  assert.equal(closedManual.error, 'Pendaftaran liga sudah ditutup.');
+
+  const closedByDeadline = validateLeagueInviteForRegistration({
+    rawCode: 'K7P9M2WX',
+    invite: { code: 'K7P9M2WX', tournamentId: 't_league', active: true },
+    tournament: {
+      id: 't_league',
+      type: 'league',
+      status: 'registration',
+      registrationClosesAt: 1700000000000,
+    },
+    now: 1700000000000,
+  });
+  assert.equal(closedByDeadline.valid, false);
+  assert.equal(closedByDeadline.error, 'Pendaftaran liga sudah ditutup.');
+
+  const stillOpen = validateLeagueInviteForRegistration({
+    rawCode: 'K7P9M2WX',
+    invite: { code: 'K7P9M2WX', tournamentId: 't_league', active: true },
+    tournament: {
+      id: 't_league',
+      type: 'league',
+      status: 'registration',
+      registrationClosesAt: 1700000005000,
+    },
+    now: 1700000000000,
+  });
+  assert.equal(stillOpen.valid, true);
+});
+

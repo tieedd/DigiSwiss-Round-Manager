@@ -8,7 +8,7 @@ import type {
   TournamentPlayer,
 } from '../types/index.ts';
 import { OFFICIAL_DECK_COLORS } from './deckExportLogic.ts';
-import { MIN_PARTICIPANTS_LEAGUE } from './seasonLogic.ts';
+import { formatSeasonLabel, MIN_PARTICIPANTS_LEAGUE } from './seasonLogic.ts';
 
 export const MAX_LEAGUE_DECK_NAME_LENGTH = 40;
 
@@ -249,32 +249,127 @@ export interface LeagueStartValidationResult {
 export interface IncompleteDecksDescription {
   isComplete: boolean;
   deckCount: LeagueDeckCount;
+  playerId?: string;
+  playerName?: string;
   missingDecks: Array<'Deck 1' | 'Deck 2'>;
   duplicateNames: boolean;
   summary: string;
 }
 
+const SHORT_MONTHS_ID = [
+  'Jan',
+  'Feb',
+  'Mar',
+  'Apr',
+  'Mei',
+  'Jun',
+  'Jul',
+  'Agu',
+  'Sep',
+  'Okt',
+  'Nov',
+  'Des',
+] as const;
+
+function formatReminderDeadline(ms: number): string {
+  const date = new Date(ms);
+  if (Number.isNaN(date.getTime())) return 'diatur organizer';
+  const day = String(date.getDate()).padStart(2, '0');
+  const month = SHORT_MONTHS_ID[date.getMonth()] || '';
+  const year = date.getFullYear();
+  const hours = String(date.getHours()).padStart(2, '0');
+  const minutes = String(date.getMinutes()).padStart(2, '0');
+  return `${day} ${month} ${year}, ${hours}:${minutes}`;
+}
+
+function describeSingleDeckGap(
+  deck: Partial<LeagueDeckEntry> | null | undefined,
+  label: 'Deck 1' | 'Deck 2'
+): {
+  valid: boolean;
+  part: string | null;
+  sanitized?: LeagueDeckEntry;
+} {
+  const cleanName = (deck?.name || '').trim();
+  const hasValidName =
+    cleanName.length > 0 && cleanName.length <= MAX_LEAGUE_DECK_NAME_LENGTH;
+  const rawColors = Array.isArray(deck?.colors) ? deck.colors : [];
+  const validColors = sanitizeColors(rawColors);
+  const hasValidColors =
+    validColors.length > 0 && validColors.length === rawColors.length;
+
+  if (hasValidName && hasValidColors) {
+    return {
+      valid: true,
+      part: null,
+      sanitized: { name: cleanName, colors: validColors },
+    };
+  }
+
+  const missingName = !hasValidName;
+  const missingColor = !hasValidColors;
+
+  let gapLabel = 'nama dan warna';
+  if (missingName && !missingColor) {
+    gapLabel = 'nama';
+  } else if (!missingName && missingColor) {
+    gapLabel = 'warna';
+  }
+
+  return {
+    valid: false,
+    part: `${label} (${gapLabel})`,
+  };
+}
+
+type DeckDocCandidate =
+  | Partial<LeaguePlayerDecks>
+  | { decks?: ReadonlyArray<Partial<LeagueDeckEntry>> }
+  | null
+  | undefined;
+
 /**
- * Menjelaskan ketidaklengkapan deck peserta sesuai mode `deckCount` (1 atau 2).
- * Pada liga 1 deck, hanya memeriksa dan menyebut Deck 1.
+ * Menjelaskan ketidaklengkapan deck per peserta sesuai mode `deckCount` (1 atau 2).
+ * Menyebutkan Deck 1 dan/atau Deck 2 beserta bagian yang kurang (nama dan/atau warna).
+ * Pada mode 1 deck hanya memeriksa dan menyebut Deck 1.
  */
 export function describeIncompleteDecks(
-  deckDoc?:
-    | Partial<LeaguePlayerDecks>
-    | { decks?: ReadonlyArray<Partial<LeagueDeckEntry>> }
-    | null,
-  deckCount: LeagueDeckCount = 2
+  player: Pick<TournamentPlayer, 'id' | 'name'> | null | undefined,
+  deckDoc: DeckDocCandidate,
+  deckCount?: LeagueDeckCount
+): IncompleteDecksDescription;
+export function describeIncompleteDecks(
+  deckDoc?: DeckDocCandidate,
+  deckCount?: LeagueDeckCount
+): IncompleteDecksDescription;
+export function describeIncompleteDecks(
+  arg1?: Pick<TournamentPlayer, 'id' | 'name'> | DeckDocCandidate,
+  arg2?: DeckDocCandidate | LeagueDeckCount,
+  arg3?: LeagueDeckCount
 ): IncompleteDecksDescription {
-  const count: LeagueDeckCount = deckCount === 1 ? 1 : 2;
+  const isPlayerFirstArg =
+    Boolean(arg1) &&
+    typeof arg1 === 'object' &&
+    'name' in (arg1 as Record<string, unknown>) &&
+    !('decks' in (arg1 as Record<string, unknown>));
+
+  const player = isPlayerFirstArg
+    ? (arg1 as Pick<TournamentPlayer, 'id' | 'name'>)
+    : undefined;
+  const deckDoc = (isPlayerFirstArg ? arg2 : arg1) as DeckDocCandidate;
+  const rawCount = isPlayerFirstArg ? arg3 : (arg2 as LeagueDeckCount | undefined);
+  const count: LeagueDeckCount = rawCount === 1 ? 1 : 2;
+
   const rawDecks =
     deckDoc && Array.isArray(deckDoc.decks) ? deckDoc.decks : [];
 
-  const res1 = validateSingleLeagueDeck(rawDecks[0], 'Deck 1');
+  const g1 = describeSingleDeckGap(rawDecks[0], 'Deck 1');
   if (count === 1) {
-    if (res1.valid) {
+    if (g1.valid) {
       return {
         isComplete: true,
         deckCount: 1,
+        ...(player ? { playerId: player.id, playerName: player.name } : {}),
         missingDecks: [],
         duplicateNames: false,
         summary: 'Deck 1 lengkap',
@@ -283,92 +378,110 @@ export function describeIncompleteDecks(
     return {
       isComplete: false,
       deckCount: 1,
+      ...(player ? { playerId: player.id, playerName: player.name } : {}),
       missingDecks: ['Deck 1'],
       duplicateNames: false,
-      summary: 'Deck 1 (nama dan warna)',
+      summary: `kurang ${g1.part}`,
     };
   }
 
-  const res2 = validateSingleLeagueDeck(rawDecks[1], 'Deck 2');
+  const g2 = describeSingleDeckGap(rawDecks[1], 'Deck 2');
   const missingDecks: Array<'Deck 1' | 'Deck 2'> = [];
-  if (!res1.valid) missingDecks.push('Deck 1');
-  if (!res2.valid) missingDecks.push('Deck 2');
+  const missingParts: string[] = [];
+  if (!g1.valid && g1.part) {
+    missingDecks.push('Deck 1');
+    missingParts.push(g1.part);
+  }
+  if (!g2.valid && g2.part) {
+    missingDecks.push('Deck 2');
+    missingParts.push(g2.part);
+  }
 
-  if (missingDecks.length > 0) {
+  if (missingParts.length > 0) {
     return {
       isComplete: false,
       deckCount: 2,
+      ...(player ? { playerId: player.id, playerName: player.name } : {}),
       missingDecks,
       duplicateNames: false,
-      summary: `${missingDecks.join(' & ')} (nama dan warna)`,
+      summary: `kurang ${missingParts.join(' & ')}`,
     };
   }
 
   if (
-    res1.sanitized &&
-    res2.sanitized &&
-    res1.sanitized.name.toLowerCase() === res2.sanitized.name.toLowerCase()
+    g1.sanitized &&
+    g2.sanitized &&
+    g1.sanitized.name.toLowerCase() === g2.sanitized.name.toLowerCase()
   ) {
     return {
       isComplete: false,
       deckCount: 2,
+      ...(player ? { playerId: player.id, playerName: player.name } : {}),
       missingDecks: [],
       duplicateNames: true,
-      summary: 'Nama Deck 1 dan Deck 2 tidak boleh sama',
+      summary: 'nama Deck 1 dan Deck 2 sama',
     };
   }
 
   return {
     isComplete: true,
     deckCount: 2,
+    ...(player ? { playerId: player.id, playerName: player.name } : {}),
     missingDecks: [],
     duplicateNames: false,
     summary: '2 Deck lengkap',
   };
 }
 
-export interface BuildMissingDecksReminderParams {
-  tournamentName: string;
-  seasonLabel?: string | null;
-  players: ReadonlyArray<TournamentPlayer>;
-  deckDocs: DeckLookup | null | undefined;
-  deckCount?: LeagueDeckCount;
-}
-
 /**
- * Menyusun teks pengingat bagi peserta liga yang belum melengkapi deck.
- * Menggunakan jumlah deck sesuai `deckCount`:
- * "Belum melengkapi {n} deck (nama dan warna)", dan pada liga 1 deck hanya menyebut Deck 1.
+ * Menyusun teks pengingat siap salin bagi peserta liga yang belum melengkapi deck.
+ * Jika semua peserta accepted telah lengkap, mengembalikan string kosong ("").
  */
 export function buildMissingDecksReminderText(
-  params: BuildMissingDecksReminderParams
+  tournament: Pick<
+    Tournament,
+    'name' | 'season' | 'deckCount' | 'registrationClosesAt'
+  >,
+  players: ReadonlyArray<TournamentPlayer>,
+  decksMap: DeckLookup | null | undefined
 ): string {
-  const count: LeagueDeckCount = params.deckCount === 1 ? 1 : 2;
+  const count = getLeagueDeckCount(tournament);
   const missingPlayers = getPlayersWithIncompleteLeagueDecks(
-    params.players,
-    params.deckDocs,
+    players,
+    decksMap,
     count
   );
-  const headerParts = [
-    params.tournamentName?.trim(),
-    params.seasonLabel?.trim(),
-  ].filter(Boolean);
-  const headerSuffix =
-    headerParts.length > 0 ? ` (${headerParts.join(' • ')})` : '';
-
   if (missingPlayers.length === 0) {
-    return `Semua peserta telah melengkapi ${count} deck (nama dan warna)${headerSuffix}.`;
+    return '';
   }
+
+  const seasonLabel = formatSeasonLabel(tournament?.season);
+  const leagueName = (tournament?.name || 'Turnamen Liga').trim();
+  const titleLine = seasonLabel
+    ? `Pengingat deck - ${leagueName} (${seasonLabel})`
+    : `Pengingat deck - ${leagueName}`;
 
   const lines = [
-    `Pengingat Kelengkapan Deck${headerSuffix}`,
-    `Belum melengkapi ${count} deck (nama dan warna) — ${missingPlayers.length} peserta:`,
+    titleLine,
+    `Belum melengkapi ${count} deck (nama dan warna):`,
   ];
-  for (const player of missingPlayers) {
-    const deckDoc = lookupPlayerDecks(params.deckDocs, player.id);
-    const desc = describeIncompleteDecks(deckDoc, count);
-    lines.push(`- ${player.name}: ${desc.summary}`);
-  }
+
+  missingPlayers.forEach((player, idx) => {
+    const deckDoc = lookupPlayerDecks(decksMap, player.id);
+    const desc = describeIncompleteDecks(player, deckDoc, count);
+    lines.push(`${idx + 1}. ${player.name} - ${desc.summary}`);
+  });
+
+  const deadlineText =
+    typeof tournament?.registrationClosesAt === 'number' &&
+    Number.isFinite(tournament.registrationClosesAt) &&
+    tournament.registrationClosesAt > 0
+      ? formatReminderDeadline(tournament.registrationClosesAt)
+      : 'diatur organizer';
+
+  lines.push(`Batas pendaftaran: ${deadlineText}.`);
+  lines.push('Mohon isi di aplikasi DigiSwiss sebelum ronde dimulai.');
+
   return lines.join('\n');
 }
 

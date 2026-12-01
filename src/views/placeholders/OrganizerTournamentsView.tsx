@@ -20,7 +20,12 @@ import {
   isLeagueTournament,
   TournamentTypeFilter
 } from '../../utils/seasonLogic';
-import { Trophy, Plus, Calendar, MapPin, RefreshCw, Swords, ChevronRight } from 'lucide-react';
+import {
+  formatRegistrationCountdown,
+  getLeagueRoundMode,
+  isRegistrationClosed,
+} from '../../utils/leagueRegistrationLogic';
+import { Trophy, Plus, Calendar, MapPin, RefreshCw, Swords, ChevronRight, Clock } from 'lucide-react';
 
 interface OrganizerTournamentsViewProps {
   onNavigateToRounds?: (tournamentId: string) => void;
@@ -44,6 +49,12 @@ export const OrganizerTournamentsView: React.FC<OrganizerTournamentsViewProps> =
   // Selected tournament modal
   const [selectedTournament, setSelectedTournament] = useState<Tournament | null>(null);
   const [isDetailOpen, setIsDetailOpen] = useState(false);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    const timer = setInterval(() => setNowMs(Date.now()), 30000);
+    return () => clearInterval(timer);
+  }, []);
 
   const fetchTournaments = async () => {
     if (!currentUser) return;
@@ -179,65 +190,98 @@ export const OrganizerTournamentsView: React.FC<OrganizerTournamentsViewProps> =
             />
           </Card>
         ) : (
-          filteredTournaments.map((t) => (
-            <Card
-              key={t.id}
-              variant="surface"
-              className="cursor-pointer hover:border-accent/40 transition-colors flex flex-col gap-2"
-              onClick={() => handleOpenDetail(t)}
-            >
-              <div className="flex items-start justify-between gap-2">
-                <div className="min-w-0">
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <span className="text-body font-semibold text-dark-text">{t.name}</span>
-                    <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-accent/10 text-accent border border-accent/20">
-                      {t.format}
+          filteredTournaments.map((t) => {
+            const isLeague = isLeagueTournament(t);
+            const leagueClosed =
+              isLeague && t.status === 'registration' && isRegistrationClosed(t, nowMs);
+            const countdownText =
+              isLeague && t.status === 'registration'
+                ? formatRegistrationCountdown(t, nowMs)
+                : '';
+            const isManualUnstarted =
+              isLeague && !t.totalRounds && getLeagueRoundMode(t) === 'manual';
+
+            return (
+              <Card
+                key={t.id}
+                variant="surface"
+                className="cursor-pointer hover:border-accent/40 transition-colors flex flex-col gap-2"
+                onClick={() => handleOpenDetail(t)}
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="text-body font-semibold text-dark-text">{t.name}</span>
+                      <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-accent/10 text-accent border border-accent/20">
+                        {t.format}
+                      </span>
+                    </div>
+                    <LeagueSeasonBadge tournament={t} compact className="mt-1" />
+                    <span className="text-caption font-mono text-dark-muted mt-0.5 block">
+                      {isLeague
+                        ? 'Undangan Privat (Kode & QR di Detail)'
+                        : `Kode: #${t.joinCode}`}
                     </span>
                   </div>
-                  <LeagueSeasonBadge tournament={t} compact className="mt-1" />
-                  <span className="text-caption font-mono text-dark-muted mt-0.5 block">
-                    {isLeagueTournament(t)
-                      ? 'Undangan Privat (Kode & QR di Detail)'
-                      : `Kode: #${t.joinCode}`}
-                  </span>
+                  <StatusBadge
+                    label={
+                      t.status === 'registration'
+                        ? leagueClosed
+                          ? 'Pendaftaran Ditutup'
+                          : 'Pendaftaran'
+                        : t.status === 'running'
+                        ? 'Sedang Berjalan'
+                        : 'Selesai'
+                    }
+                    variant={
+                      t.status === 'registration'
+                        ? leagueClosed
+                          ? 'red'
+                          : 'yellow'
+                        : t.status === 'running'
+                        ? 'green'
+                        : 'neutral'
+                    }
+                  />
                 </div>
-                <StatusBadge
-                  label={
-                    t.status === 'registration'
-                      ? 'Pendaftaran'
-                      : t.status === 'running'
-                      ? 'Sedang Berjalan'
-                      : 'Selesai'
-                  }
-                  variant={
-                    t.status === 'registration'
-                      ? 'yellow'
-                      : t.status === 'running'
-                      ? 'green'
-                      : 'neutral'
-                  }
-                />
-              </div>
 
-              <div className="pt-2 border-t border-dark-border flex items-center justify-between text-caption text-dark-muted">
-                <div className="flex items-center gap-1.5">
-                  <Calendar size={13} />
-                  <span>{t.date}</span>
+                {isLeague && t.status === 'registration' && (t.registrationClosesAt || leagueClosed) && (
+                  <div
+                    className={`flex items-center gap-1.5 text-[11px] ${
+                      leagueClosed ? 'text-status-red font-medium' : 'text-dark-muted'
+                    }`}
+                  >
+                    <Clock size={12} className={leagueClosed ? 'text-status-red' : 'text-accent'} />
+                    <span>{countdownText}</span>
+                  </div>
+                )}
+
+                <div className="pt-2 border-t border-dark-border flex items-center justify-between text-caption text-dark-muted">
+                  <div className="flex items-center gap-1.5">
+                    <Calendar size={13} />
+                    <span>{t.date}</span>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <MapPin size={13} />
+                    <span className="truncate max-w-[140px]">{t.location}</span>
+                  </div>
+                  <div>
+                    {t.totalRounds ? (
+                      <span className="font-semibold text-accent">{t.totalRounds} Ronde</span>
+                    ) : isManualUnstarted ? (
+                      <span className="text-[11px] text-dark-muted">
+                        {t.plannedRounds
+                          ? `${t.plannedRounds} Ronde (Manual)`
+                          : 'Jumlah ronde: diatur organizer'}
+                      </span>
+                    ) : (
+                      <span className="text-[11px] text-dark-muted">Belum Dimulai</span>
+                    )}
+                  </div>
                 </div>
-                <div className="flex items-center gap-1.5">
-                  <MapPin size={13} />
-                  <span className="truncate max-w-[140px]">{t.location}</span>
-                </div>
-                <div>
-                  {t.totalRounds ? (
-                    <span className="font-semibold text-accent">{t.totalRounds} Ronde</span>
-                  ) : (
-                    <span className="text-[11px] text-dark-muted">Belum Dimulai</span>
-                  )}
-                </div>
-              </div>
-            </Card>
-          ))
+              </Card>
+            );
+          })
         )}
       </div>
 

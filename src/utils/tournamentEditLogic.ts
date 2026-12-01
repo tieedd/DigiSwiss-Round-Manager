@@ -1,5 +1,6 @@
 import type {
   LeagueDeckCount,
+  LeagueRoundMode,
   Tournament,
   TournamentFormat,
   TournamentSeason,
@@ -8,6 +9,12 @@ import type {
 } from '../types/index.ts';
 import { generateJoinCode } from './swissLogic.ts';
 import { getLeagueDeckCount } from './leagueDeckLogic.ts';
+import {
+  formatIndonesianDateTime,
+  getLeagueRoundMode,
+  isRegistrationClosed,
+  validateClosingTime,
+} from './leagueRegistrationLogic.ts';
 import {
   extractYearMonthFromDate,
   formatSeasonLabel,
@@ -22,6 +29,8 @@ export interface TournamentFormValues {
   format: TournamentFormat;
   type?: TournamentType;
   deckCount?: LeagueDeckCount;
+  roundMode?: LeagueRoundMode;
+  registrationClosesAt?: number | null;
   season?: TournamentSeason;
 }
 
@@ -31,7 +40,9 @@ export type TournamentFieldKey =
   | 'location'
   | 'format'
   | 'season'
-  | 'deckCount';
+  | 'deckCount'
+  | 'roundMode'
+  | 'registrationClosesAt';
 
 export interface TournamentEditablePermissions {
   canEditName: boolean;
@@ -41,6 +52,8 @@ export interface TournamentEditablePermissions {
   canEditSeason: boolean;
   canEditSeasonNumber: boolean;
   canEditDeckCount: boolean;
+  canEditRoundMode: boolean;
+  canEditRegistrationSchedule: boolean;
   isDeckCountLocked: boolean;
   deckCountLockReason: string | null;
   isFormatLocked: boolean;
@@ -65,11 +78,22 @@ export interface TournamentEditPlan {
   error?: string;
   sanitizedValues: TournamentFormValues;
   updates: Partial<
-    Pick<Tournament, 'name' | 'date' | 'location' | 'format' | 'season' | 'deckCount'>
+    Pick<
+      Tournament,
+      | 'name'
+      | 'date'
+      | 'location'
+      | 'format'
+      | 'season'
+      | 'deckCount'
+      | 'roundMode'
+      | 'registrationClosesAt'
+    >
   >;
   changes: TournamentFieldChange[];
   hasChanges: boolean;
   needsParticipationSync: boolean;
+  needsClearPlannedRounds?: boolean;
 }
 
 export const FORMAT_LOCKED_REASON =
@@ -121,14 +145,17 @@ export function getEditableFieldsForStatus(
 ): TournamentEditablePermissions {
   if (tournamentType === 'league') {
     const canEditDeckCount = status === 'registration';
+    const isReg = status === 'registration';
     return {
       canEditName: true,
       canEditDate: true,
       canEditLocation: true,
       canEditFormat: false,
       canEditSeason: true,
-      canEditSeasonNumber: status === 'registration',
+      canEditSeasonNumber: isReg,
       canEditDeckCount,
+      canEditRoundMode: isReg,
+      canEditRegistrationSchedule: isReg,
       isDeckCountLocked: !canEditDeckCount,
       deckCountLockReason: canEditDeckCount ? null : DECK_COUNT_LOCKED_REASON,
       isFormatLocked: true,
@@ -145,6 +172,8 @@ export function getEditableFieldsForStatus(
       canEditSeason: false,
       canEditSeasonNumber: false,
       canEditDeckCount: false,
+      canEditRoundMode: false,
+      canEditRegistrationSchedule: false,
       isDeckCountLocked: false,
       deckCountLockReason: null,
       isFormatLocked: false,
@@ -160,6 +189,8 @@ export function getEditableFieldsForStatus(
     canEditSeason: false,
     canEditSeasonNumber: false,
     canEditDeckCount: false,
+    canEditRoundMode: false,
+    canEditRegistrationSchedule: false,
     isDeckCountLocked: false,
     deckCountLockReason: null,
     isFormatLocked: true,
@@ -171,7 +202,8 @@ export function getEditableFieldsForStatus(
  * Validasi murni form pembuatan/edit/duplikat turnamen (konsisten dengan createTournament).
  */
 export function validateTournamentFormInput(
-  values: TournamentFormValues
+  values: TournamentFormValues,
+  options?: { skipClosingTimeCheck?: boolean; now?: number }
 ): TournamentFormValidationResult {
   const cleanName = (values.name || '').trim();
   const cleanDate = (values.date || '').trim();
@@ -193,6 +225,10 @@ export function validateTournamentFormInput(
         format,
         type: 'league',
         deckCount: resolvedDeckCount,
+        ...(values.roundMode !== undefined ? { roundMode: values.roundMode } : {}),
+        ...(values.registrationClosesAt !== undefined
+          ? { registrationClosesAt: values.registrationClosesAt }
+          : {}),
         ...(values.season ? { season: values.season } : {}),
       }
     : {
@@ -243,6 +279,37 @@ export function validateTournamentFormInput(
         sanitized: baseSanitized,
       };
     }
+    if (
+      values.roundMode !== undefined &&
+      values.roundMode !== 'auto' &&
+      values.roundMode !== 'manual'
+    ) {
+      return {
+        valid: false,
+        error: 'Mode ronde liga harus Otomatis atau Manual.',
+        sanitized: baseSanitized,
+      };
+    }
+    let sanitizedClosesAt = values.registrationClosesAt;
+    if (
+      values.registrationClosesAt !== undefined &&
+      values.registrationClosesAt !== null &&
+      !options?.skipClosingTimeCheck
+    ) {
+      const closingCheck = validateClosingTime(
+        values.registrationClosesAt,
+        options?.now
+      );
+      if (!closingCheck.valid) {
+        return {
+          valid: false,
+          error: closingCheck.error || 'Waktu penutupan pendaftaran tidak valid.',
+          sanitized: baseSanitized,
+        };
+      }
+      sanitizedClosesAt = closingCheck.value;
+    }
+
     const seasonRes = validateSeasonInput(values.season);
     if (!seasonRes.valid || !seasonRes.sanitized) {
       return {
@@ -261,6 +328,10 @@ export function validateTournamentFormInput(
         format: 'BO3',
         type: 'league',
         deckCount: values.deckCount === 1 ? 1 : 2,
+        ...(values.roundMode !== undefined ? { roundMode: values.roundMode } : {}),
+        ...(sanitizedClosesAt !== undefined
+          ? { registrationClosesAt: sanitizedClosesAt }
+          : {}),
         season: seasonRes.sanitized,
       },
     };
@@ -295,9 +366,14 @@ export function computeTournamentChanges(
     finalized?: boolean;
     type?: TournamentType;
     deckCount?: LeagueDeckCount;
+    roundMode?: LeagueRoundMode;
+    registrationClosesAt?: number | null;
+    registrationClosed?: boolean;
+    plannedRounds?: number;
     season?: TournamentSeason;
   },
-  input: TournamentFormValues
+  input: TournamentFormValues,
+  options?: { now?: number }
 ): TournamentEditPlan {
   const isLeague = isLeagueTournament(current);
   const permissions = getEditableFieldsForStatus(
@@ -305,6 +381,10 @@ export function computeTournamentChanges(
     isLeague ? 'league' : 'regular'
   );
   const oldDeckCount = getLeagueDeckCount(current);
+  const oldRoundMode = getLeagueRoundMode(current);
+  const oldClosesAt = current.registrationClosesAt ?? null;
+  const currentRegClosed = isRegistrationClosed(current, options?.now);
+
   const lockedSeasonNumber =
     isLeague &&
     !permissions.canEditSeasonNumber &&
@@ -327,6 +407,14 @@ export function computeTournamentChanges(
         }
       : undefined;
 
+  const allowScheduleChange =
+    isLeague && permissions.canEditRegistrationSchedule && !currentRegClosed;
+  const requestedClosesAt =
+    allowScheduleChange && input.registrationClosesAt !== undefined
+      ? input.registrationClosesAt
+      : oldClosesAt;
+  const scheduleUnchanged = requestedClosesAt === oldClosesAt;
+
   const effectiveInput: TournamentFormValues = isLeague
     ? {
         ...input,
@@ -335,6 +423,16 @@ export function computeTournamentChanges(
         deckCount: permissions.canEditDeckCount
           ? input.deckCount ?? oldDeckCount
           : oldDeckCount,
+        ...(input.roundMode !== undefined
+          ? {
+              roundMode: permissions.canEditRoundMode
+                ? input.roundMode
+                : oldRoundMode,
+            }
+          : {}),
+        ...(allowScheduleChange && input.registrationClosesAt !== undefined
+          ? { registrationClosesAt: requestedClosesAt }
+          : {}),
         season: effectiveSeason,
       }
     : {
@@ -342,7 +440,10 @@ export function computeTournamentChanges(
         format: permissions.canEditFormat ? input.format : current.format,
       };
 
-  const validation = validateTournamentFormInput(effectiveInput);
+  const validation = validateTournamentFormInput(effectiveInput, {
+    skipClosingTimeCheck: scheduleUnchanged || !allowScheduleChange,
+    now: options?.now,
+  });
   if (!validation.valid) {
     return {
       valid: false,
@@ -362,7 +463,17 @@ export function computeTournamentChanges(
   const oldFormat = current.format;
 
   const updates: Partial<
-    Pick<Tournament, 'name' | 'date' | 'location' | 'format' | 'season' | 'deckCount'>
+    Pick<
+      Tournament,
+      | 'name'
+      | 'date'
+      | 'location'
+      | 'format'
+      | 'season'
+      | 'deckCount'
+      | 'roundMode'
+      | 'registrationClosesAt'
+    >
   > = {};
   const changes: TournamentFieldChange[] = [];
 
@@ -440,6 +551,38 @@ export function computeTournamentChanges(
     });
   }
 
+  let needsClearPlannedRounds = false;
+  if (
+    isLeague &&
+    permissions.canEditRoundMode &&
+    sanitized.roundMode !== undefined &&
+    sanitized.roundMode !== oldRoundMode
+  ) {
+    updates.roundMode = sanitized.roundMode;
+    if (sanitized.roundMode === 'auto' && current.plannedRounds != null) {
+      needsClearPlannedRounds = true;
+    }
+    changes.push({
+      field: 'roundMode',
+      label: 'Mode Ronde',
+      oldValue: oldRoundMode === 'manual' ? 'Manual' : 'Otomatis',
+      newValue: sanitized.roundMode === 'manual' ? 'Manual' : 'Otomatis',
+    });
+  }
+
+  if (allowScheduleChange && input.registrationClosesAt !== undefined) {
+    const nextClosesAt = sanitized.registrationClosesAt ?? null;
+    if (nextClosesAt !== oldClosesAt) {
+      updates.registrationClosesAt = nextClosesAt;
+      changes.push({
+        field: 'registrationClosesAt',
+        label: 'Batas Pendaftaran',
+        oldValue: oldClosesAt ? formatIndonesianDateTime(oldClosesAt) : 'Tidak dijadwalkan',
+        newValue: nextClosesAt ? formatIndonesianDateTime(nextClosesAt) : 'Tidak dijadwalkan',
+      });
+    }
+  }
+
   const needsParticipationSync =
     Boolean(current.finalized) &&
     (updates.name !== undefined ||
@@ -453,6 +596,7 @@ export function computeTournamentChanges(
     changes,
     hasChanges: changes.length > 0,
     needsParticipationSync,
+    ...(needsClearPlannedRounds ? { needsClearPlannedRounds: true } : {}),
   };
 }
 
@@ -480,7 +624,10 @@ export function formatAuditDiffSummary(changes: ReadonlyArray<TournamentFieldCha
  *   bulan dan tahun mengikuti tanggal baru (hari ini)
  */
 export function buildDuplicateTournamentDraft(
-  source: Pick<Tournament, 'name' | 'location' | 'format' | 'type' | 'season' | 'deckCount'>,
+  source: Pick<
+    Tournament,
+    'name' | 'location' | 'format' | 'type' | 'season' | 'deckCount' | 'roundMode'
+  >,
   todayDate?: string
 ): TournamentFormValues {
   const targetDate = todayDate || getTodayDateString();
@@ -498,6 +645,7 @@ export function buildDuplicateTournamentDraft(
       format: 'BO3',
       type: 'league',
       deckCount: getLeagueDeckCount(source),
+      ...(source.roundMode === 'manual' ? { roundMode: 'manual' as const } : {}),
       season: {
         number: prevNum + 1,
         month,
@@ -555,6 +703,12 @@ export function buildDuplicateTournamentPayload(
           type: 'league' as const,
           season: validation.sanitized.season,
           deckCount: (validation.sanitized.deckCount === 1 ? 1 : 2) as LeagueDeckCount,
+          ...(validation.sanitized.roundMode === 'manual'
+            ? { roundMode: 'manual' as const }
+            : {}),
+          ...(validation.sanitized.registrationClosesAt
+            ? { registrationClosesAt: validation.sanitized.registrationClosesAt }
+            : {}),
         }
       : {}),
     status: 'registration',

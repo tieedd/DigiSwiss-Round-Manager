@@ -19,7 +19,12 @@ import {
   TournamentTypeFilter
 } from '../utils/seasonLogic';
 import { getLeagueDeckCount } from '../utils/leagueDeckLogic';
-import { Swords, Search, KeyRound, Calendar, MapPin, RefreshCw, Ticket, Award } from 'lucide-react';
+import {
+  formatRegistrationCountdown,
+  getLeagueRoundMode,
+  isRegistrationClosed,
+} from '../utils/leagueRegistrationLogic';
+import { Swords, Search, KeyRound, Calendar, MapPin, RefreshCw, Ticket, Award, Clock } from 'lucide-react';
 import { LeagueCumulativeView } from './LeagueCumulativeView';
 
 export const TournamentsView: React.FC = () => {
@@ -43,6 +48,12 @@ export const TournamentsView: React.FC = () => {
   const [isLeagueInviteOpen, setIsLeagueInviteOpen] = useState(false);
   const [postJoinDeckTournament, setPostJoinDeckTournament] = useState<Tournament | null>(null);
   const [isLeagueCumulativeOpen, setIsLeagueCumulativeOpen] = useState(false);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    const timer = setInterval(() => setNowMs(Date.now()), 30000);
+    return () => clearInterval(timer);
+  }, []);
 
   const fetchTournaments = async () => {
     setLoading(true);
@@ -221,6 +232,15 @@ export const TournamentsView: React.FC = () => {
         ) : (
           filterTournamentsByType(tournaments, typeFilter).map((t) => {
             const isLeague = isLeagueTournament(t);
+            const leagueClosed =
+              isLeague && t.status === 'registration' && isRegistrationClosed(t, nowMs);
+            const countdownText =
+              isLeague && t.status === 'registration'
+                ? formatRegistrationCountdown(t, nowMs)
+                : '';
+            const isManualUnstarted =
+              isLeague && !t.totalRounds && getLeagueRoundMode(t) === 'manual';
+
             return (
               <Card
                 key={t.id}
@@ -241,8 +261,33 @@ export const TournamentsView: React.FC = () => {
                       Oleh: <strong className="text-dark-text">{t.organizerName}</strong>
                     </p>
                   </div>
-                  <StatusBadge label="Pendaftaran" variant="yellow" />
+                  <StatusBadge
+                    label={leagueClosed ? 'Pendaftaran ditutup' : 'Pendaftaran'}
+                    variant={leagueClosed ? 'red' : 'yellow'}
+                  />
                 </div>
+
+                {isLeague && t.status === 'registration' && (t.registrationClosesAt || leagueClosed || isManualUnstarted) && (
+                  <div className="flex items-center justify-between gap-2 text-[11px] flex-wrap">
+                    {(t.registrationClosesAt || leagueClosed) ? (
+                      <span
+                        className={`inline-flex items-center gap-1 ${
+                          leagueClosed ? 'text-status-red font-medium' : 'text-dark-muted'
+                        }`}
+                      >
+                        <Clock size={12} className={leagueClosed ? 'text-status-red' : 'text-accent'} />
+                        <span>{countdownText}</span>
+                      </span>
+                    ) : <span />}
+                    {isManualUnstarted && (
+                      <span className="text-dark-muted">
+                        {t.plannedRounds
+                          ? `Jumlah ronde: ${t.plannedRounds} ronde`
+                          : 'Jumlah ronde: diatur organizer'}
+                      </span>
+                    )}
+                  </div>
+                )}
 
                 <div className="pt-2 border-t border-dark-border flex items-center justify-between text-caption text-dark-muted">
                   <div className="flex items-center gap-1.5">

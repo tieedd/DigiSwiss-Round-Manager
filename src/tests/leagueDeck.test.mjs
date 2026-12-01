@@ -263,22 +263,29 @@ test('LEAGUE DECK 7: describeIncompleteDecks, buildMissingDecksReminderText (1 d
     ],
   ]);
 
-  assert.equal(describeIncompleteDecks(oneDeckDocs.get('u1'), 1).isComplete, true);
-  const descOneMissing = describeIncompleteDecks(oneDeckDocs.get('u2'), 1);
+  assert.equal(describeIncompleteDecks(players[0], oneDeckDocs.get('u1'), 1).isComplete, true);
+  const descOneMissing = describeIncompleteDecks(players[1], oneDeckDocs.get('u2'), 1);
   assert.equal(descOneMissing.isComplete, false);
+  assert.equal(descOneMissing.playerId, 'u2');
+  assert.equal(descOneMissing.playerName, 'Yamato');
   assert.deepEqual(descOneMissing.missingDecks, ['Deck 1']);
   assert.doesNotMatch(descOneMissing.summary, /Deck 2/);
 
-  const reminder1 = buildMissingDecksReminderText({
-    tournamentName: 'Liga Banjarmasin',
-    seasonLabel: 'SEASON 1 NOVEMBER 2026',
+  const reminder1 = buildMissingDecksReminderText(
+    {
+      name: 'Liga Banjarmasin',
+      season: { number: 1, month: 11, year: 2026 },
+      deckCount: 1,
+      registrationClosesAt: null,
+    },
     players,
-    deckDocs: oneDeckDocs,
-    deckCount: 1,
-  });
-  assert.ok(reminder1.includes('Belum melengkapi 1 deck (nama dan warna)'));
-  assert.ok(reminder1.includes('- Yamato: Deck 1 (nama dan warna)'));
-  assert.ok(reminder1.includes('- Sora: Deck 1 (nama dan warna)'));
+    oneDeckDocs
+  );
+  assert.ok(reminder1.includes('Pengingat deck - Liga Banjarmasin (SEASON 1 NOVEMBER 2026)'));
+  assert.ok(reminder1.includes('Belum melengkapi 1 deck (nama dan warna):'));
+  assert.ok(reminder1.includes('1. Yamato - kurang Deck 1 (nama dan warna)'));
+  assert.ok(reminder1.includes('2. Sora - kurang Deck 1 (nama dan warna)'));
+  assert.ok(reminder1.includes('Batas pendaftaran: diatur organizer.'));
   assert.ok(!reminder1.includes('Taichi'));
   assert.ok(!reminder1.includes('Deck 2'));
 
@@ -305,28 +312,37 @@ test('LEAGUE DECK 7: describeIncompleteDecks, buildMissingDecksReminderText (1 d
     ],
   ]);
 
-  const reminder2 = buildMissingDecksReminderText({
-    tournamentName: 'Liga Banjarmasin',
-    seasonLabel: 'SEASON 2 DESEMBER 2026',
+  const closingEpoch = new Date(2026, 11, 15, 19, 30, 0, 0).getTime();
+  const reminder2 = buildMissingDecksReminderText(
+    {
+      name: 'Liga Banjarmasin',
+      season: { number: 2, month: 12, year: 2026 },
+      deckCount: 2,
+      registrationClosesAt: closingEpoch,
+    },
     players,
-    deckDocs: twoDeckDocs,
-    deckCount: 2,
-  });
-  assert.ok(reminder2.includes('Belum melengkapi 2 deck (nama dan warna)'));
-  assert.ok(reminder2.includes('- Taichi: Deck 2 (nama dan warna)'));
-  assert.ok(reminder2.includes('- Yamato: Nama Deck 1 dan Deck 2 tidak boleh sama'));
-  assert.ok(reminder2.includes('- Sora: Deck 1 & Deck 2 (nama dan warna)'));
+    twoDeckDocs
+  );
+  assert.ok(reminder2.includes('Belum melengkapi 2 deck (nama dan warna):'));
+  assert.ok(reminder2.includes('1. Taichi - kurang Deck 2 (nama dan warna)'));
+  assert.ok(reminder2.includes('2. Yamato - nama Deck 1 dan Deck 2 sama'));
+  assert.ok(reminder2.includes('3. Sora - kurang Deck 1 (nama dan warna) & Deck 2 (nama dan warna)'));
+  assert.ok(reminder2.includes('Batas pendaftaran: 15 Des 2026, 19:30.'));
+  assert.ok(reminder2.includes('Mohon isi di aplikasi DigiSwiss sebelum ronde dimulai.'));
 
-  // Semua lengkap pada 1 deck -> pesan selesai tanpa daftar kurang
-  const allCompleteReminder1 = buildMissingDecksReminderText({
-    tournamentName: 'Liga Banjarmasin',
-    players: [players[0]],
-    deckDocs: oneDeckDocs,
-    deckCount: 1,
-  });
-  assert.ok(allCompleteReminder1.includes('Semua peserta telah melengkapi 1 deck (nama dan warna)'));
+  // Semua lengkap pada 1 deck -> mengembalikan string kosong ""
+  const allCompleteReminder1 = buildMissingDecksReminderText(
+    {
+      name: 'Liga Banjarmasin',
+      season: { number: 1, month: 11, year: 2026 },
+      deckCount: 1,
+    },
+    [players[0]],
+    oneDeckDocs
+  );
+  assert.equal(allCompleteReminder1, '');
 
-  // getLeagueStartBlockers melaporkan min_participants dan incomplete_decks sesuai deckCount
+  // getLeagueStartBlockers (leagueDeckLogic) melaporkan min_participants dan incomplete_decks sesuai deckCount
   const blockers1 = getLeagueStartBlockers(players, oneDeckDocs, 1);
   assert.equal(blockers1.canStart, false);
   assert.equal(blockers1.blockers.length, 2);
@@ -342,4 +358,37 @@ test('LEAGUE DECK 7: describeIncompleteDecks, buildMissingDecksReminderText (1 d
   assert.equal(blockers2.canStart, false);
   assert.match(blockers2.blockers[1].message, /2 deck valid/i);
   assert.equal(blockers2.missingDeckPlayers.length, 3);
+});
+
+test('LEAGUE DECK 8: describeIncompleteDecks membedakan kurang nama vs warna pada mode 1 dan 2 deck', () => {
+  const p = { id: 'p1', name: 'Koushiro', uid: 'p1', manual: false, status: 'accepted' };
+
+  const missingColor1 = describeIncompleteDecks(
+    p,
+    { decks: [{ name: 'Tentomon', colors: [] }] },
+    1
+  );
+  assert.equal(missingColor1.isComplete, false);
+  assert.equal(missingColor1.summary, 'kurang Deck 1 (warna)');
+
+  const missingName1 = describeIncompleteDecks(
+    p,
+    { decks: [{ name: '  ', colors: ['Hijau'] }] },
+    1
+  );
+  assert.equal(missingName1.isComplete, false);
+  assert.equal(missingName1.summary, 'kurang Deck 1 (nama)');
+
+  const missingMixed2 = describeIncompleteDecks(
+    p,
+    {
+      decks: [
+        { name: 'Hercules', colors: [] },
+        { name: '', colors: ['Hijau'] },
+      ],
+    },
+    2
+  );
+  assert.equal(missingMixed2.isComplete, false);
+  assert.equal(missingMixed2.summary, 'kurang Deck 1 (warna) & Deck 2 (nama)');
 });

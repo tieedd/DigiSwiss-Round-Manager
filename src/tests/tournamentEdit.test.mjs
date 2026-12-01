@@ -320,3 +320,106 @@ test('EDIT LIGA DECK COUNT: dapat diubah saat registration, terkunci saat runnin
   );
   assert.equal(getDeckCountChangeWarning(1, 2, false), null);
 });
+
+test('EDIT LIGA ROUND MODE & CLOSING SCHEDULE: ubah roundMode, clear plannedRounds saat manual -> auto, validasi closing time, dan duplikat', () => {
+  const now = 1760000000000;
+  const futureClose = now + 3 * 60 * 60 * 1000;
+
+  const manualLeague = {
+    name: 'Liga Manual',
+    date: '2026-11-20',
+    location: 'Jakarta',
+    format: 'BO3',
+    type: 'league',
+    deckCount: 2,
+    roundMode: 'manual',
+    plannedRounds: 5,
+    registrationClosed: true,
+    season: { number: 3, month: 11, year: 2026 },
+    status: 'registration',
+  };
+
+  // Mengubah manual -> auto saat registration memicu needsClearPlannedRounds = true
+  const switchToAuto = computeTournamentChanges(
+    manualLeague,
+    {
+      name: 'Liga Manual',
+      date: '2026-11-20',
+      location: 'Jakarta',
+      format: 'BO3',
+      type: 'league',
+      deckCount: 2,
+      roundMode: 'auto',
+      season: { number: 3, month: 11, year: 2026 },
+    },
+    { now }
+  );
+  assert.equal(switchToAuto.valid, true);
+  assert.equal(switchToAuto.hasChanges, true);
+  assert.equal(switchToAuto.updates.roundMode, 'auto');
+  assert.equal(switchToAuto.needsClearPlannedRounds, true);
+
+  // Jadwal penutupan pada liga terbuka divalidasi di masa depan
+  const openLeague = {
+    name: 'Liga Terbuka',
+    date: '2026-11-20',
+    location: 'Bandung',
+    format: 'BO3',
+    type: 'league',
+    deckCount: 2,
+    roundMode: 'auto',
+    season: { number: 1, month: 11, year: 2026 },
+    status: 'registration',
+  };
+
+  const invalidPastClose = computeTournamentChanges(
+    openLeague,
+    {
+      name: 'Liga Terbuka',
+      date: '2026-11-20',
+      location: 'Bandung',
+      format: 'BO3',
+      type: 'league',
+      deckCount: 2,
+      roundMode: 'auto',
+      registrationClosesAt: now - 60000,
+      season: { number: 1, month: 11, year: 2026 },
+    },
+    { now }
+  );
+  assert.equal(invalidPastClose.valid, false);
+  assert.match(invalidPastClose.error || '', /masa depan/i);
+
+  const validScheduleEdit = computeTournamentChanges(
+    openLeague,
+    {
+      name: 'Liga Terbuka',
+      date: '2026-11-20',
+      location: 'Bandung',
+      format: 'BO3',
+      type: 'league',
+      deckCount: 2,
+      roundMode: 'manual',
+      registrationClosesAt: futureClose,
+      season: { number: 1, month: 11, year: 2026 },
+    },
+    { now }
+  );
+  assert.equal(validScheduleEdit.valid, true);
+  assert.equal(validScheduleEdit.updates.roundMode, 'manual');
+  assert.equal(validScheduleEdit.updates.registrationClosesAt, futureClose);
+
+  // Duplikat liga mode manual mempertahankan roundMode: 'manual' tanpa menyalin registrationClosesAt lama
+  const dupDraft = buildDuplicateTournamentDraft(manualLeague, '2026-12-01');
+  assert.equal(dupDraft.roundMode, 'manual');
+  assert.equal(dupDraft.registrationClosesAt, undefined);
+  const dupPayload = buildDuplicateTournamentPayload(
+    dupDraft,
+    { uid: 'org1', name: 'Org 1' },
+    { id: 'new_manual', createdAt: now }
+  );
+  assert.equal(dupPayload.roundMode, 'manual');
+  assert.equal(dupPayload.registrationClosed, undefined);
+  assert.equal(dupPayload.plannedRounds, undefined);
+});
+

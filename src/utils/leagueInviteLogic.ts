@@ -5,6 +5,7 @@ import type {
   TournamentPlayer,
 } from '../types/index.ts';
 import { isLeagueTournament } from './seasonLogic.ts';
+import { isRegistrationClosed } from './leagueRegistrationLogic.ts';
 
 /**
  * Alfabet kode undangan liga: huruf kapital dan angka TANPA karakter ambigu (0, O, 1, I, L).
@@ -84,6 +85,7 @@ export function validateLeagueInviteForRegistration(params: {
   invite: Partial<LeagueInvite> | null | undefined;
   tournament: Partial<Tournament> | null | undefined;
   existingPlayer?: Partial<TournamentPlayer> | null;
+  now?: number;
 }): LeagueInviteLookupValidationResult {
   const code = normalizeLeagueInviteInput(params.rawCode);
 
@@ -109,6 +111,22 @@ export function validateLeagueInviteForRegistration(params: {
       valid: false,
       code,
       error: 'Kode undangan tidak ditemukan atau salah.',
+    };
+  }
+
+  if (
+    params.tournament &&
+    isLeagueTournament(params.tournament as Pick<Tournament, 'type'>) &&
+    (!params.invite.tournamentId ||
+      !params.tournament.id ||
+      params.invite.tournamentId === params.tournament.id) &&
+    params.tournament.status === 'registration' &&
+    isRegistrationClosed(params.tournament, params.now)
+  ) {
+    return {
+      valid: false,
+      code,
+      error: 'Pendaftaran liga sudah ditutup.',
     };
   }
 
@@ -144,6 +162,14 @@ export function validateLeagueInviteForRegistration(params: {
         params.tournament.status === 'running'
           ? 'Pendaftaran ditutup karena turnamen liga sudah dimulai.'
           : 'Pendaftaran ditutup karena turnamen liga sudah selesai.',
+    };
+  }
+
+  if (isRegistrationClosed(params.tournament, params.now)) {
+    return {
+      valid: false,
+      code,
+      error: 'Pendaftaran liga sudah ditutup.',
     };
   }
 

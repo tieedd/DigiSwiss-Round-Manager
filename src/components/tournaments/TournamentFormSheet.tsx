@@ -16,6 +16,12 @@ import {
   TournamentFormValues,
   validateTournamentFormInput,
 } from '../../utils/tournamentEditLogic';
+import {
+  formatEpochToLocalDateTimeInput,
+  getLeagueRoundMode,
+  isRegistrationClosed,
+  parseLocalDateTimeInputToEpoch,
+} from '../../utils/leagueRegistrationLogic';
 import { getLeagueDeckCount } from '../../utils/leagueDeckLogic';
 import {
   checkUniqueLeagueSeasonNumber,
@@ -25,7 +31,7 @@ import {
   getTournamentType,
   INDONESIAN_MONTH_OPTIONS,
 } from '../../utils/seasonLogic';
-import { AlertTriangle, ArrowRight, Copy, Lock, Trophy } from 'lucide-react';
+import { AlertTriangle, ArrowRight, Clock, Copy, Lock, Trophy } from 'lucide-react';
 
 export type TournamentFormMode = 'create' | 'edit' | 'duplicate';
 
@@ -83,6 +89,9 @@ export const TournamentFormSheet: React.FC<TournamentFormSheetProps> = ({
   const [location, setLocation] = useState('');
   const [format, setFormat] = useState<TournamentFormat>('BO3');
   const [deckCount, setDeckCount] = useState<LeagueDeckCount>(2);
+  const [roundMode, setRoundMode] = useState<'auto' | 'manual'>('auto');
+  const [autoCloseEnabled, setAutoCloseEnabled] = useState(false);
+  const [closingDateTimeInput, setClosingDateTimeInput] = useState('');
 
   // State khusus Season (Turnamen Liga)
   const [seasonNumberStr, setSeasonNumberStr] = useState('1');
@@ -131,6 +140,12 @@ export const TournamentFormSheet: React.FC<TournamentFormSheetProps> = ({
       const fromDate = extractYearMonthFromDate(initDate);
       if (mode === 'edit' && sourceTournament) {
         setDeckCount(getLeagueDeckCount(sourceTournament));
+        setRoundMode(getLeagueRoundMode(sourceTournament));
+        const existingClosesAt = sourceTournament.registrationClosesAt ?? null;
+        setAutoCloseEnabled(Boolean(existingClosesAt));
+        setClosingDateTimeInput(
+          existingClosesAt ? formatEpochToLocalDateTimeInput(existingClosesAt) : ''
+        );
         if (sourceTournament.season) {
           setSeasonNumberStr(String(sourceTournament.season.number));
           setSeasonMonth(sourceTournament.season.month);
@@ -141,6 +156,15 @@ export const TournamentFormSheet: React.FC<TournamentFormSheetProps> = ({
           initialValues?.deckCount ??
             (sourceTournament ? getLeagueDeckCount(sourceTournament) : 2)
         );
+        setRoundMode(
+          initialValues?.roundMode ??
+            (sourceTournament ? getLeagueRoundMode(sourceTournament) : 'auto')
+        );
+        const initialClosesAt = initialValues?.registrationClosesAt ?? null;
+        setAutoCloseEnabled(Boolean(initialClosesAt));
+        setClosingDateTimeInput(
+          initialClosesAt ? formatEpochToLocalDateTimeInput(initialClosesAt) : ''
+        );
         setSeasonNumberStr(String(autoNextSeasonNumber));
         setSeasonMonth(initialValues?.season?.month ?? fromDate.month);
         setSeasonYearStr(String(initialValues?.season?.year ?? fromDate.year));
@@ -148,6 +172,9 @@ export const TournamentFormSheet: React.FC<TournamentFormSheetProps> = ({
       setMonthYearManual(mode === 'edit');
     } else {
       setDeckCount(2);
+      setRoundMode('auto');
+      setAutoCloseEnabled(false);
+      setClosingDateTimeInput('');
       setMonthYearManual(false);
     }
 
@@ -158,11 +185,15 @@ export const TournamentFormSheet: React.FC<TournamentFormSheetProps> = ({
     resolvedType,
     sourceTournament?.id,
     sourceTournament?.deckCount,
+    sourceTournament?.roundMode,
+    sourceTournament?.registrationClosesAt,
     initialValues?.name,
     initialValues?.date,
     initialValues?.location,
     initialValues?.format,
     initialValues?.deckCount,
+    initialValues?.roundMode,
+    initialValues?.registrationClosesAt,
     initialValues?.season?.month,
     initialValues?.season?.year,
   ]);
@@ -195,6 +226,15 @@ export const TournamentFormSheet: React.FC<TournamentFormSheetProps> = ({
     return getEditableFieldsForStatus('registration', resolvedType);
   }, [mode, sourceTournament, resolvedType]);
 
+  const isSourceRegistrationClosed = Boolean(
+    mode === 'edit' && isLeague && sourceTournament && isRegistrationClosed(sourceTournament)
+  );
+
+  const parsedClosingMs = useMemo(() => {
+    if (!isLeague || !autoCloseEnabled) return null;
+    return parseLocalDateTimeInputToEpoch(closingDateTimeInput);
+  }, [isLeague, autoCloseEnabled, closingDateTimeInput]);
+
   const editPlan = useMemo(() => {
     if (mode !== 'edit' || !sourceTournament) return null;
     return computeTournamentChanges(sourceTournament, {
@@ -203,7 +243,15 @@ export const TournamentFormSheet: React.FC<TournamentFormSheetProps> = ({
       location,
       format: isLeague ? 'BO3' : format,
       ...(isLeague
-        ? { type: 'league' as const, deckCount, season: parsedSeason }
+        ? {
+            type: 'league' as const,
+            deckCount,
+            roundMode,
+            ...(!isSourceRegistrationClosed && permissions.canEditRegistrationSchedule
+              ? { registrationClosesAt: autoCloseEnabled ? parsedClosingMs : null }
+              : {}),
+            season: parsedSeason,
+          }
         : {}),
     });
   }, [
@@ -215,6 +263,11 @@ export const TournamentFormSheet: React.FC<TournamentFormSheetProps> = ({
     format,
     isLeague,
     deckCount,
+    roundMode,
+    isSourceRegistrationClosed,
+    permissions.canEditRegistrationSchedule,
+    autoCloseEnabled,
+    parsedClosingMs,
     parsedSeason,
   ]);
 
@@ -237,6 +290,16 @@ export const TournamentFormSheet: React.FC<TournamentFormSheetProps> = ({
     e.preventDefault();
     if (isLoading) return;
 
+    const canEditScheduleInForm =
+      isLeague &&
+      (mode !== 'edit' ||
+        (permissions.canEditRegistrationSchedule && !isSourceRegistrationClosed));
+
+    if (canEditScheduleInForm && autoCloseEnabled && parsedClosingMs === null) {
+      setLocalError('Pilih tanggal dan jam penutupan pendaftaran.');
+      return;
+    }
+
     const values: TournamentFormValues = {
       name,
       date,
@@ -247,11 +310,29 @@ export const TournamentFormSheet: React.FC<TournamentFormSheetProps> = ({
         ? format
         : sourceTournament?.format || format,
       ...(isLeague
-        ? { type: 'league' as const, deckCount, season: parsedSeason }
+        ? {
+            type: 'league' as const,
+            deckCount,
+            roundMode,
+            ...(canEditScheduleInForm
+              ? {
+                  registrationClosesAt: autoCloseEnabled ? parsedClosingMs : null,
+                }
+              : {}),
+            season: parsedSeason,
+          }
         : {}),
     };
 
-    const validation = validateTournamentFormInput(values);
+    const isUnchangedScheduleOnEdit =
+      mode === 'edit' &&
+      (!canEditScheduleInForm ||
+        (autoCloseEnabled ? parsedClosingMs : null) ===
+          (sourceTournament?.registrationClosesAt ?? null));
+
+    const validation = validateTournamentFormInput(values, {
+      skipClosingTimeCheck: isUnchangedScheduleOnEdit,
+    });
     if (!validation.valid) {
       setLocalError(validation.error || 'Data turnamen tidak valid.');
       return;
@@ -555,6 +636,129 @@ export const TournamentFormSheet: React.FC<TournamentFormSheetProps> = ({
           </div>
         )}
 
+        {/* Mode Ronde & Jadwal Penutupan Pendaftaran Otomatis (Khusus Liga) */}
+        {isLeague && (
+          <div className="flex flex-col gap-3">
+            <div className="flex flex-col gap-1.5">
+              <div className="flex items-center justify-between">
+                <label className="text-caption font-medium text-dark-text">
+                  Mode Ronde
+                </label>
+                {!permissions.canEditRoundMode && (
+                  <span className="inline-flex items-center gap-1 text-[11px] text-status-yellow font-medium">
+                    <Lock size={12} />
+                    Terkunci
+                  </span>
+                )}
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  data-testid="round-mode-auto"
+                  disabled={isLoading || !permissions.canEditRoundMode}
+                  onClick={() => {
+                    if (permissions.canEditRoundMode) setRoundMode('auto');
+                  }}
+                  className={`min-h-[44px] rounded-btn border text-caption font-medium transition-colors disabled:opacity-60 disabled:cursor-not-allowed ${
+                    roundMode === 'auto'
+                      ? 'border-accent bg-accent/10 text-accent font-semibold'
+                      : 'border-dark-border bg-dark-surface-high text-dark-muted hover:text-dark-text'
+                  }`}
+                >
+                  Otomatis
+                </button>
+                <button
+                  type="button"
+                  data-testid="round-mode-manual"
+                  disabled={isLoading || !permissions.canEditRoundMode}
+                  onClick={() => {
+                    if (permissions.canEditRoundMode) setRoundMode('manual');
+                  }}
+                  className={`min-h-[44px] rounded-btn border text-caption font-medium transition-colors disabled:opacity-60 disabled:cursor-not-allowed ${
+                    roundMode === 'manual'
+                      ? 'border-accent bg-accent/10 text-accent font-semibold'
+                      : 'border-dark-border bg-dark-surface-high text-dark-muted hover:text-dark-text'
+                  }`}
+                >
+                  Manual
+                </button>
+              </div>
+              <p className="text-[11px] text-dark-muted">
+                {roundMode === 'manual'
+                  ? 'Manual: tutup pendaftaran terlebih dahulu lalu tentukan jumlah ronde sendiri (minimal 3 ronde) sebelum liga dimulai.'
+                  : 'Otomatis: jumlah ronde dihitung otomatis oleh sistem dari jumlah peserta accepted saat liga dimulai.'}
+              </p>
+            </div>
+
+            <div className="p-3 rounded-btn bg-dark-surface-high border border-dark-border flex flex-col gap-2">
+              <div className="flex items-center justify-between gap-2">
+                <label
+                  htmlFor="auto-close-toggle"
+                  className="text-caption font-medium text-dark-text flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Clock size={14} className="text-accent flex-shrink-0" />
+                  <span>Tutup pendaftaran otomatis</span>
+                </label>
+                <input
+                  id="auto-close-toggle"
+                  type="checkbox"
+                  checked={autoCloseEnabled}
+                  disabled={
+                    isLoading ||
+                    (mode === 'edit' &&
+                      (!permissions.canEditRegistrationSchedule || isSourceRegistrationClosed))
+                  }
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    setAutoCloseEnabled(checked);
+                    if (checked && !closingDateTimeInput) {
+                      setClosingDateTimeInput(
+                        formatEpochToLocalDateTimeInput(Date.now() + 24 * 60 * 60 * 1000)
+                      );
+                    }
+                    if (localError) setLocalError('');
+                  }}
+                  className="w-5 h-5 accent-accent rounded cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
+                />
+              </div>
+
+              {isSourceRegistrationClosed ? (
+                <p className="text-[11px] text-status-yellow flex items-start gap-1">
+                  <Lock size={12} className="flex-shrink-0 mt-0.5" />
+                  <span>
+                    Pendaftaran saat ini sudah ditutup. Gunakan tombol &ldquo;Buka Kembali&rdquo; di detail turnamen untuk menjadwalkan ulang penutupan.
+                  </span>
+                </p>
+              ) : autoCloseEnabled ? (
+                <div className="flex flex-col gap-1">
+                  <input
+                    type="datetime-local"
+                    aria-label="Waktu penutupan pendaftaran otomatis"
+                    value={closingDateTimeInput}
+                    min={formatEpochToLocalDateTimeInput(Date.now() + 60000)}
+                    disabled={
+                      isLoading ||
+                      (mode === 'edit' && !permissions.canEditRegistrationSchedule)
+                    }
+                    onChange={(e) => {
+                      setClosingDateTimeInput(e.target.value);
+                      if (localError) setLocalError('');
+                    }}
+                    className="w-full min-h-[42px] px-2.5 bg-dark-surface border border-dark-border rounded-btn text-caption text-dark-text focus:outline-none focus:border-accent disabled:opacity-60"
+                  />
+                  <p className="text-[11px] text-dark-muted">
+                    Pendaftaran dan kode undangan tidak lagi menerima peserta baru setelah waktu ini (maks. 365 hari).
+                  </p>
+                </div>
+              ) : (
+                <p className="text-[11px] text-dark-muted">
+                  Opsional: jadwalkan tanggal &amp; jam penutupan pendaftaran otomatis, atau tutup manual kapan saja di detail turnamen.
+                </p>
+              )}
+            </div>
+          </div>
+        )}
+
         {/* Pemilihan Format (terkunci BO3 untuk Liga, atau terkunci bila status running/finished saat edit) */}
         <div className="flex flex-col gap-1.5">
           <div className="flex items-center justify-between">
@@ -605,7 +809,9 @@ export const TournamentFormSheet: React.FC<TournamentFormSheetProps> = ({
             </p>
           ) : (
             <p className="text-[11px] text-dark-muted mt-0.5">
-              *Jumlah ronde akan ditentukan otomatis oleh sistem berdasarkan total peserta saat turnamen dimulai.
+              {isLeague && roundMode === 'manual'
+                ? '*Jumlah ronde akan ditentukan oleh organizer setelah pendaftaran ditutup.'
+                : '*Jumlah ronde akan ditentukan otomatis oleh sistem berdasarkan total peserta saat turnamen dimulai.'}
             </p>
           )}
         </div>

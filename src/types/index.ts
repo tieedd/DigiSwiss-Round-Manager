@@ -46,6 +46,7 @@ export interface UserProfile {
 export type TournamentFormat = 'BO1' | 'BO3';
 export type TournamentType = 'regular' | 'league';
 export type LeagueDeckCount = 1 | 2;
+export type LeagueRoundMode = 'auto' | 'manual';
 export type TournamentStatus = 'registration' | 'running' | 'finished';
 export type MatchStage = 'swiss' | 'topcut';
 export type TopCutSize = 4 | 8;
@@ -77,6 +78,11 @@ export interface Tournament {
   format: TournamentFormat;
   type?: TournamentType;
   deckCount?: LeagueDeckCount;
+  roundMode?: LeagueRoundMode;
+  plannedRounds?: number;
+  registrationClosesAt?: number | null;
+  registrationClosed?: boolean;
+  registrationClosedAt?: number;
   season?: TournamentSeason;
   status: TournamentStatus;
   organizerId: string;

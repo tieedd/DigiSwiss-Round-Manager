@@ -33,7 +33,11 @@ import {
   acceptAllWaitingPlayers,
   startTournament,
   dropPlayer,
-  deleteTournament
+  deleteTournament,
+  closeLeagueRegistration,
+  reopenLeagueRegistration,
+  updateRegistrationSchedule,
+  setPlannedRounds,
 } from '../../services/tournamentService';
 import { useBackLayer } from '../../utils/backStack';
 import {
@@ -86,11 +90,22 @@ import {
   buildMissingDecksReminderText,
   describeIncompleteDecks,
   getLeagueDeckCount,
-  getLeagueStartBlockers,
   getPlayersWithIncompleteLeagueDecks,
   hasValidLeagueDecks,
   normalizeDecksForMode,
 } from '../../utils/leagueDeckLogic';
+import {
+  formatEpochToLocalDateTimeInput,
+  formatIndonesianDateTime,
+  formatRegistrationCountdown,
+  getLeagueRoundMode,
+  getLeagueStartBlockers,
+  getRoundGuidance,
+  isRegistrationClosed,
+  parseLocalDateTimeInputToEpoch,
+  validateClosingTime,
+  validatePlannedRounds,
+} from '../../utils/leagueRegistrationLogic';
 import { executeLinkManualPlayerToAccount } from '../../services/playerLinkService';
 import {
   Swords,
@@ -118,6 +133,10 @@ import {
   Ticket,
   Layers,
   Lock,
+  Clock,
+  Minus,
+  Plus,
+  Unlock,
 } from 'lucide-react';
 import { AddFromHistoryModal } from './AddFromHistoryModal';
 
@@ -144,10 +163,19 @@ export const TournamentDetailModal: React.FC<TournamentDetailModalProps> = ({
   const [loadingPlayers, setLoadingPlayers] = useState(false);
   const [copiedCode, setCopiedCode] = useState(false);
   const [copiedStandings, setCopiedStandings] = useState(false);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const [inviteRefreshKey, setInviteRefreshKey] = useState(0);
 
   useEffect(() => {
     setTournament(initialTournament);
   }, [initialTournament, isOpen]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    setNowMs(Date.now());
+    const timer = setInterval(() => setNowMs(Date.now()), 30000);
+    return () => clearInterval(timer);
+  }, [isOpen]);
 
   const handleCopyStandingsText = async () => {
     if (!tournament) return;
@@ -258,6 +286,22 @@ export const TournamentDetailModal: React.FC<TournamentDetailModalProps> = ({
     allowSkip: boolean;
   } | null>(null);
 
+  // League Registration Control & Manual Rounds
+  const [closeConfirmOpen, setCloseConfirmOpen] = useState(false);
+  const [closingActionLoading, setClosingActionLoading] = useState(false);
+  const [scheduleSheetOpen, setScheduleSheetOpen] = useState(false);
+  const [scheduleDateTimeInput, setScheduleDateTimeInput] = useState('');
+  const [scheduleSaving, setScheduleSaving] = useState(false);
+  const [scheduleError, setScheduleError] = useState('');
+  const [reopenSheetOpen, setReopenSheetOpen] = useState(false);
+  const [reopenDateTimeInput, setReopenDateTimeInput] = useState('');
+  const [reopenSaving, setReopenSaving] = useState(false);
+  const [reopenError, setReopenError] = useState('');
+  const [plannedRoundsInput, setPlannedRoundsInput] = useState<number>(3);
+  const [plannedRoundsSaving, setPlannedRoundsSaving] = useState(false);
+  const [plannedRoundsError, setPlannedRoundsError] = useState('');
+  const [copiedMissingDecks, setCopiedMissingDecks] = useState(false);
+
   const isOrganizerOwner =
     Boolean(currentUser && tournament && tournament.organizerId === currentUser.uid);
   const isAdmin = userProfile?.role === 'admin';
@@ -332,8 +376,29 @@ export const TournamentDetailModal: React.FC<TournamentDetailModalProps> = ({
       setLinkBusyAccountIds(new Set());
       setLoadingLinkTargets(false);
       setLinkTargetsLoadFailed(false);
+      setCloseConfirmOpen(false);
+      setClosingActionLoading(false);
+      setScheduleSheetOpen(false);
+      setScheduleError('');
+      setReopenSheetOpen(false);
+      setReopenError('');
+      setPlannedRoundsError('');
+      setCopiedMissingDecks(false);
     }
   }, [isOpen, tournament?.id, canManageTournament, currentUser?.uid]);
+
+  const acceptedCountForGuidance = players.filter((p) => p.status === 'accepted').length;
+  useEffect(() => {
+    if (!tournament) return;
+    const guidance = getRoundGuidance(acceptedCountForGuidance);
+    if (typeof tournament.plannedRounds === 'number' && tournament.plannedRounds >= 3) {
+      setPlannedRoundsInput(tournament.plannedRounds);
+    } else if (guidance) {
+      setPlannedRoundsInput(guidance.recommended);
+    } else {
+      setPlannedRoundsInput(3);
+    }
+  }, [tournament?.id, tournament?.plannedRounds, acceptedCountForGuidance]);
 
   useBackLayer(
     Boolean(tournament && isOpen && (deleteLoading || deleteError)),
@@ -646,6 +711,14 @@ export const TournamentDetailModal: React.FC<TournamentDetailModalProps> = ({
 
   const isLeague = isLeagueTournament(tournament);
   const leagueDeckCount = getLeagueDeckCount(tournament);
+  const leagueRoundMode = isLeague ? getLeagueRoundMode(tournament) : 'auto';
+  const leagueRegClosed = isLeague ? isRegistrationClosed(tournament, nowMs) : false;
+  const registrationCountdownLabel =
+    isLeague && isRegistration
+      ? formatRegistrationCountdown(tournament, nowMs)
+      : '';
+  const roundGuidance = isLeague ? getRoundGuidance(acceptedPlayers.length) : null;
+
   const hasFilledLeagueDecks =
     isLeague &&
     Array.from(leagueDecksMap.values()).some(
@@ -658,12 +731,177 @@ export const TournamentDetailModal: React.FC<TournamentDetailModalProps> = ({
     ? getPlayersWithIncompleteLeagueDecks(players, leagueDecksMap, leagueDeckCount)
     : [];
   const leagueStartBlockers = isLeague
-    ? getLeagueStartBlockers(players, leagueDecksMap, leagueDeckCount)
-    : null;
-  const leagueStartValidation = leagueStartBlockers;
+    ? getLeagueStartBlockers(tournament, players, leagueDecksMap, nowMs)
+    : [];
+  const hasIncompleteDecksBlocker = leagueStartBlockers.some(
+    (b) => b.code === 'incomplete_decks'
+  );
   const canStartTournament = isLeague
-    ? Boolean(leagueStartBlockers?.canStart) && !loadingLeagueDecks
+    ? leagueStartBlockers.length === 0 && !loadingLeagueDecks
     : acceptedPlayers.length >= minParticipantsToStart;
+
+  const actorInfo = {
+    uid: currentUser?.uid || '',
+    name: userProfile?.displayName || userProfile?.username || 'Organizer',
+  };
+
+  const handleCopyMissingDecksReminder = async () => {
+    const reminderText = buildMissingDecksReminderText(
+      tournament,
+      players,
+      leagueDecksMap
+    );
+    if (!reminderText) {
+      showToastInfo('Semua peserta telah melengkapi deck.');
+      return;
+    }
+    const res = await copyTextNative(reminderText);
+    if (res.ok) {
+      setCopiedMissingDecks(true);
+      setTimeout(() => setCopiedMissingDecks(false), 2000);
+      showToastSuccess('Daftar peserta belum isi deck berhasil disalin.');
+    } else {
+      showToastError('Gagal menyalin pengingat deck.');
+    }
+  };
+
+  const handleCloseRegistrationConfirm = async () => {
+    if (!currentUser || closingActionLoading) return;
+    setClosingActionLoading(true);
+    try {
+      const updated = await closeLeagueRegistration(tournament, actorInfo);
+      setTournament(updated);
+      setInviteRefreshKey((k) => k + 1);
+      setCloseConfirmOpen(false);
+      showToastSuccess('Pendaftaran liga ditutup dan kode undangan dinonaktifkan.');
+      if (onTournamentUpdated) onTournamentUpdated();
+    } catch (err: any) {
+      showToastError(err?.message || 'Gagal menutup pendaftaran liga.');
+    } finally {
+      setClosingActionLoading(false);
+    }
+  };
+
+  const handleOpenScheduleSheet = () => {
+    const defaultMs =
+      tournament.registrationClosesAt ?? Date.now() + 24 * 60 * 60 * 1000;
+    setScheduleDateTimeInput(formatEpochToLocalDateTimeInput(defaultMs));
+    setScheduleError('');
+    setScheduleSheetOpen(true);
+  };
+
+  const handleSaveSchedule = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!currentUser || scheduleSaving) return;
+    const parsedMs = parseLocalDateTimeInputToEpoch(scheduleDateTimeInput);
+    if (parsedMs === null) {
+      setScheduleError('Pilih tanggal dan jam penutupan pendaftaran.');
+      return;
+    }
+    const check = validateClosingTime(parsedMs, Date.now());
+    if (!check.valid || check.value === undefined) {
+      setScheduleError(check.error || 'Waktu penutupan tidak valid.');
+      return;
+    }
+    setScheduleSaving(true);
+    setScheduleError('');
+    try {
+      const updated = await updateRegistrationSchedule(
+        tournament,
+        check.value,
+        actorInfo
+      );
+      setTournament(updated);
+      setScheduleSheetOpen(false);
+      showToastSuccess('Jadwal penutupan pendaftaran diperbarui.');
+      if (onTournamentUpdated) onTournamentUpdated();
+    } catch (err: any) {
+      setScheduleError(err?.message || 'Gagal menyimpan jadwal penutupan.');
+    } finally {
+      setScheduleSaving(false);
+    }
+  };
+
+  const handleClearSchedule = async () => {
+    if (!currentUser || scheduleSaving) return;
+    setScheduleSaving(true);
+    setScheduleError('');
+    try {
+      const updated = await updateRegistrationSchedule(tournament, null, actorInfo);
+      setTournament(updated);
+      setScheduleSheetOpen(false);
+      showToastSuccess('Jadwal penutupan otomatis dihapus.');
+      if (onTournamentUpdated) onTournamentUpdated();
+    } catch (err: any) {
+      setScheduleError(err?.message || 'Gagal menghapus jadwal penutupan.');
+    } finally {
+      setScheduleSaving(false);
+    }
+  };
+
+  const handleOpenReopenSheet = () => {
+    setReopenDateTimeInput(
+      formatEpochToLocalDateTimeInput(Date.now() + 24 * 60 * 60 * 1000)
+    );
+    setReopenError('');
+    setReopenSheetOpen(true);
+  };
+
+  const handleConfirmReopen = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!currentUser || reopenSaving) return;
+    const parsedMs = parseLocalDateTimeInputToEpoch(reopenDateTimeInput);
+    if (parsedMs === null) {
+      setReopenError('Pilih waktu penutupan baru di masa depan.');
+      return;
+    }
+    const check = validateClosingTime(parsedMs, Date.now());
+    if (!check.valid || check.value === undefined) {
+      setReopenError(check.error || 'Waktu penutupan baru tidak valid.');
+      return;
+    }
+    setReopenSaving(true);
+    setReopenError('');
+    try {
+      const res = await reopenLeagueRegistration(
+        tournament,
+        check.value,
+        actorInfo
+      );
+      setTournament(res.updatedTournament);
+      setInviteRefreshKey((k) => k + 1);
+      setReopenSheetOpen(false);
+      showToastSuccess(
+        'Pendaftaran dibuka kembali. Kode dan QR undangan baru telah dibuat.'
+      );
+      if (onTournamentUpdated) onTournamentUpdated();
+    } catch (err: any) {
+      setReopenError(err?.message || 'Gagal membuka kembali pendaftaran.');
+    } finally {
+      setReopenSaving(false);
+    }
+  };
+
+  const handleSavePlannedRounds = async () => {
+    if (!currentUser || plannedRoundsSaving) return;
+    const check = validatePlannedRounds(plannedRoundsInput, acceptedPlayers.length);
+    if (!check.valid || check.value === undefined) {
+      setPlannedRoundsError(check.error || 'Jumlah ronde tidak valid.');
+      return;
+    }
+    setPlannedRoundsSaving(true);
+    setPlannedRoundsError('');
+    try {
+      const updated = await setPlannedRounds(tournament, check.value, actorInfo);
+      setTournament(updated);
+      showToastSuccess(`Jumlah ronde ditetapkan: ${updated.plannedRounds} ronde.`);
+      if (onTournamentUpdated) onTournamentUpdated();
+    } catch (err: any) {
+      setPlannedRoundsError(err?.message || 'Gagal menyimpan jumlah ronde.');
+    } finally {
+      setPlannedRoundsSaving(false);
+    }
+  };
 
   // Organizer: Start Tournament (dengan preflight check akun waiting, nama ganda, & kelengkapan deck liga)
   const handleOpenStartTournament = () => {
@@ -676,9 +914,9 @@ export const TournamentDetailModal: React.FC<TournamentDetailModalProps> = ({
         );
         return;
       }
-      if (leagueStartValidation && !leagueStartValidation.canStart) {
+      if (leagueStartBlockers.length > 0) {
         alert(
-          leagueStartValidation.errorMessage ||
+          leagueStartBlockers.map((b) => b.message).join('\n') ||
             'Turnamen Liga belum memenuhi syarat untuk dimulai.'
         );
         return;
@@ -804,6 +1042,10 @@ export const TournamentDetailModal: React.FC<TournamentDetailModalProps> = ({
   };
 
   const calculatedRoundsPreview = calculateSwissRounds(acceptedPlayers.length);
+  const effectiveRoundsPreview =
+    isLeague && leagueRoundMode === 'manual'
+      ? tournament.plannedRounds ?? calculatedRoundsPreview
+      : calculatedRoundsPreview;
 
   return (
     <BottomSheet isOpen={isOpen} onClose={onClose} title={tournament.name}>
@@ -888,6 +1130,18 @@ export const TournamentDetailModal: React.FC<TournamentDetailModalProps> = ({
                 <span className="font-medium text-dark-text">
                   Total Ronde: <strong className="text-accent">{tournament.totalRounds}</strong>
                 </span>
+              ) : isLeague && leagueRoundMode === 'manual' ? (
+                tournament.plannedRounds ? (
+                  <span className="font-medium text-dark-text">
+                    Jumlah ronde:{' '}
+                    <strong className="text-accent">{tournament.plannedRounds} ronde</strong>{' '}
+                    <span className="text-dark-muted">(Manual)</span>
+                  </span>
+                ) : (
+                  <span className="text-dark-muted">
+                    Jumlah ronde: <strong className="text-dark-text">diatur organizer</strong>
+                  </span>
+                )
               ) : (
                 <span className="text-dark-muted">
                   Estimasi: ~{calculatedRoundsPreview} ronde
@@ -895,6 +1149,27 @@ export const TournamentDetailModal: React.FC<TournamentDetailModalProps> = ({
               )}
             </div>
           </div>
+
+          {isLeague && isRegistration && (
+            <div
+              className={`pt-2 border-t border-dark-border flex items-center justify-between gap-2 text-caption flex-wrap ${
+                leagueRegClosed ? 'text-status-red' : 'text-dark-muted'
+              }`}
+            >
+              <div className="flex items-center gap-1.5">
+                <Clock
+                  size={14}
+                  className={leagueRegClosed ? 'text-status-red' : 'text-accent'}
+                />
+                <span className="font-medium">{registrationCountdownLabel}</span>
+              </div>
+              {tournament.registrationClosesAt && !leagueRegClosed && (
+                <span className="text-[11px] font-mono text-dark-muted">
+                  {formatIndonesianDateTime(tournament.registrationClosesAt)}
+                </span>
+              )}
+            </div>
+          )}
         </Card>
 
         {/* Organizer Pemilik / Admin: Edit Turnamen & Duplikat */}
@@ -941,11 +1216,200 @@ export const TournamentDetailModal: React.FC<TournamentDetailModalProps> = ({
         {isLeague && canManageTournament && currentUser && (
           <LeagueInviteQrCard
             tournament={tournament}
+            refreshKey={inviteRefreshKey}
             actor={{
               uid: currentUser.uid,
               name: userProfile?.displayName || userProfile?.username || 'Organizer',
             }}
           />
+        )}
+
+        {/* Organizer Pemilik / Admin: Kontrol Pendaftaran Liga & Jumlah Ronde */}
+        {isLeague && canManageTournament && isRegistration && (
+          <div className="flex flex-col gap-3">
+            {/* Kartu Pendaftaran Liga */}
+            <Card variant="surface" className="flex flex-col gap-2.5 border-dark-border">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <Clock size={16} className="text-accent flex-shrink-0" />
+                  <span className="text-body font-semibold text-dark-text">
+                    Pendaftaran Liga
+                  </span>
+                </div>
+                <StatusBadge
+                  label={leagueRegClosed ? 'Ditutup' : 'Dibuka'}
+                  variant={leagueRegClosed ? 'red' : 'green'}
+                />
+              </div>
+
+              <div className="text-caption text-dark-muted flex flex-col gap-0.5">
+                <span className={leagueRegClosed ? 'text-status-red font-medium' : 'text-dark-text'}>
+                  {registrationCountdownLabel}
+                </span>
+                {tournament.registrationClosesAt && !leagueRegClosed && (
+                  <span className="text-[11px] font-mono">
+                    Batas otomatis: {formatIndonesianDateTime(tournament.registrationClosesAt)}
+                  </span>
+                )}
+              </div>
+
+              {!leagueRegClosed ? (
+                <div className="grid grid-cols-2 gap-2">
+                  <Button
+                    variant="danger"
+                    className="!min-h-[38px] !text-caption"
+                    onClick={() => setCloseConfirmOpen(true)}
+                    icon={<Lock size={14} />}
+                  >
+                    Tutup Pendaftaran
+                  </Button>
+                  <Button
+                    variant="secondary"
+                    className="!min-h-[38px] !text-caption"
+                    onClick={handleOpenScheduleSheet}
+                    icon={<Clock size={14} />}
+                  >
+                    Ubah Waktu Penutupan
+                  </Button>
+                </div>
+              ) : (
+                <Button
+                  variant="secondary"
+                  fullWidth
+                  className="!min-h-[38px] !text-caption"
+                  onClick={handleOpenReopenSheet}
+                  icon={<Unlock size={14} />}
+                >
+                  Buka Kembali
+                </Button>
+              )}
+            </Card>
+
+            {/* Kartu Jumlah Ronde */}
+            <Card variant="surface" className="flex flex-col gap-2.5 border-dark-border">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <Timer size={16} className="text-accent flex-shrink-0" />
+                  <span className="text-body font-semibold text-dark-text">
+                    Jumlah Ronde
+                  </span>
+                </div>
+                <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-accent/10 text-accent border border-accent/20">
+                  {leagueRoundMode === 'manual' ? 'Manual' : 'Otomatis'}
+                </span>
+              </div>
+
+              {leagueRoundMode === 'auto' ? (
+                <p className="text-caption text-dark-text">
+                  <strong className="text-accent font-mono">
+                    {calculatedRoundsPreview} ronde
+                  </strong>{' '}
+                  (otomatis dari {acceptedPlayers.length} pemain accepted)
+                </p>
+              ) : !leagueRegClosed ? (
+                <p className="text-caption text-dark-muted">
+                  Mode ronde Manual aktif. Tutup pendaftaran terlebih dahulu untuk menetapkan jumlah ronde sebelum liga dimulai.
+                </p>
+              ) : acceptedPlayers.length < minParticipantsToStart || !roundGuidance ? (
+                <p className="text-caption text-status-yellow">
+                  Minimal {minParticipantsToStart} peserta accepted diperlukan sebelum menetapkan jumlah ronde (saat ini: {acceptedPlayers.length}).
+                </p>
+              ) : (
+                <div className="flex flex-col gap-2.5">
+                  <div className="p-2.5 rounded-btn bg-dark-surface-high border border-dark-border text-[11px] flex flex-col gap-1">
+                    <div className="text-dark-text font-medium">
+                      Peserta accepted: <strong>{acceptedPlayers.length} pemain</strong>
+                    </div>
+                    <div className="text-dark-muted flex flex-wrap gap-x-3 gap-y-0.5">
+                      <span>
+                        Rekomendasi: <strong className="text-accent">{roundGuidance.recommended} ronde</strong>
+                      </span>
+                      <span>
+                        Maksimal tanpa lawan ulang: <strong className="text-dark-text">{roundGuidance.max} ronde</strong>
+                      </span>
+                      <span>Minimal {roundGuidance.min} ronde</span>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <Button
+                      variant="secondary"
+                      type="button"
+                      className="!min-h-[42px] !px-3"
+                      disabled={plannedRoundsSaving || plannedRoundsInput <= roundGuidance.min}
+                      onClick={() => {
+                        setPlannedRoundsInput((v) =>
+                          Math.max(roundGuidance.min, v - 1)
+                        );
+                        setPlannedRoundsError('');
+                      }}
+                      aria-label="Kurangi jumlah ronde"
+                    >
+                      <Minus size={16} />
+                    </Button>
+                    <input
+                      type="number"
+                      aria-label="Jumlah ronde terencana"
+                      min={roundGuidance.min}
+                      max={roundGuidance.max}
+                      step={1}
+                      value={plannedRoundsInput}
+                      disabled={plannedRoundsSaving}
+                      onChange={(e) => {
+                        const val = Number(e.target.value);
+                        setPlannedRoundsInput(
+                          Number.isFinite(val) ? Math.trunc(val) : roundGuidance.min
+                        );
+                        setPlannedRoundsError('');
+                      }}
+                      className="flex-1 min-h-[42px] px-3 bg-dark-surface border border-dark-border rounded-btn text-center text-body font-mono font-bold text-dark-text focus:outline-none focus:border-accent"
+                    />
+                    <Button
+                      variant="secondary"
+                      type="button"
+                      className="!min-h-[42px] !px-3"
+                      disabled={plannedRoundsSaving || plannedRoundsInput >= roundGuidance.max}
+                      onClick={() => {
+                        setPlannedRoundsInput((v) =>
+                          Math.min(roundGuidance.max, v + 1)
+                        );
+                        setPlannedRoundsError('');
+                      }}
+                      aria-label="Tambah jumlah ronde"
+                    >
+                      <Plus size={16} />
+                    </Button>
+                    <Button
+                      variant="primary"
+                      type="button"
+                      className="!min-h-[42px] !px-4"
+                      isLoading={plannedRoundsSaving}
+                      disabled={plannedRoundsSaving}
+                      onClick={handleSavePlannedRounds}
+                    >
+                      Simpan
+                    </Button>
+                  </div>
+
+                  {plannedRoundsInput > roundGuidance.recommended && (
+                    <p className="text-[11px] text-dark-muted">
+                      Catatan: jumlah {plannedRoundsInput} ronde melebihi rekomendasi standar Swiss ({roundGuidance.recommended} ronde) untuk {acceptedPlayers.length} pemain.
+                    </p>
+                  )}
+
+                  {tournament.plannedRounds && (
+                    <p className="text-[11px] text-status-green font-medium">
+                      Tersimpan: {tournament.plannedRounds} ronde akan digunakan saat liga dimulai.
+                    </p>
+                  )}
+
+                  {plannedRoundsError && (
+                    <p className="text-[11px] text-status-red">{plannedRoundsError}</p>
+                  )}
+                </div>
+              )}
+            </Card>
+          </div>
         )}
 
         {/* Pengumuman Organizer (Tampil untuk Turnamen Liga sebelum maupun sesudah dimulai) */}
@@ -977,19 +1441,25 @@ export const TournamentDetailModal: React.FC<TournamentDetailModalProps> = ({
           <div className="flex flex-col gap-2">
             {!myPlayerRecord ? (
               isLeague ? (
-                <div className="flex flex-col gap-1.5">
-                  <Button
-                    variant="primary"
-                    fullWidth
-                    onClick={() => setLeagueInviteJoinOpen(true)}
-                    icon={<Ticket size={18} />}
-                  >
-                    Masukkan Kode Undangan
-                  </Button>
-                  <p className="text-[11px] text-dark-muted text-center">
-                    Turnamen Liga khusus undangan. Gunakan kode 8 karakter atau teks QR dari organizer.
-                  </p>
-                </div>
+                leagueRegClosed ? (
+                  <div className="p-3 rounded-btn bg-status-red/10 border border-status-red/30 text-caption text-status-red text-center font-medium">
+                    Pendaftaran ditutup
+                  </div>
+                ) : (
+                  <div className="flex flex-col gap-1.5">
+                    <Button
+                      variant="primary"
+                      fullWidth
+                      onClick={() => setLeagueInviteJoinOpen(true)}
+                      icon={<Ticket size={18} />}
+                    >
+                      Masukkan Kode Undangan
+                    </Button>
+                    <p className="text-[11px] text-dark-muted text-center">
+                      Turnamen Liga khusus undangan. Gunakan kode 8 karakter atau teks QR dari organizer.
+                    </p>
+                  </div>
+                )
               ) : (
                 <Button
                   variant="primary"
@@ -1228,7 +1698,7 @@ export const TournamentDetailModal: React.FC<TournamentDetailModalProps> = ({
                 label={
                   loadingLeagueDecks
                     ? 'Memuat...'
-                    : `${Math.max(0, acceptedPlayers.length - incompleteLeaguePlayers.length)}/${acceptedPlayers.length} Lengkap (${leagueDeckCount} Deck)`
+                    : `${Math.max(0, acceptedPlayers.length - incompleteLeaguePlayers.length)} dari ${acceptedPlayers.length} peserta lengkap`
                 }
                 variant={
                   loadingLeagueDecks
@@ -1265,7 +1735,7 @@ export const TournamentDetailModal: React.FC<TournamentDetailModalProps> = ({
                 <div className="flex flex-col gap-1.5 max-h-48 overflow-y-auto">
                   {incompleteLeaguePlayers.map((p) => {
                     const pDoc = leagueDecksMap.get(p.id);
-                    const desc = describeIncompleteDecks(pDoc, leagueDeckCount);
+                    const desc = describeIncompleteDecks(p, pDoc, leagueDeckCount);
                     return (
                       <div
                         key={p.id}
@@ -1306,24 +1776,18 @@ export const TournamentDetailModal: React.FC<TournamentDetailModalProps> = ({
                   variant="secondary"
                   fullWidth
                   className="!min-h-[34px] !text-[11px]"
-                  onClick={async () => {
-                    const reminderText = buildMissingDecksReminderText({
-                      tournamentName: tournament.name,
-                      seasonLabel: formatSeasonLabel(tournament.season),
-                      players,
-                      deckDocs: leagueDecksMap,
-                      deckCount: leagueDeckCount,
-                    });
-                    const res = await copyTextNative(reminderText);
-                    if (res.ok) {
-                      showToastSuccess('Pengingat kelengkapan deck berhasil disalin.');
-                    } else {
-                      showToastError('Gagal menyalin pengingat deck.');
-                    }
-                  }}
-                  icon={<Copy size={13} />}
+                  onClick={handleCopyMissingDecksReminder}
+                  icon={
+                    copiedMissingDecks ? (
+                      <Check size={13} className="text-status-green" />
+                    ) : (
+                      <Copy size={13} />
+                    )
+                  }
                 >
-                  Salin Pengingat Deck
+                  {copiedMissingDecks
+                    ? 'Daftar Pengingat Disalin!'
+                    : 'Salin Daftar Belum Isi Deck'}
                 </Button>
               </div>
             )}
@@ -1346,6 +1810,7 @@ export const TournamentDetailModal: React.FC<TournamentDetailModalProps> = ({
                 <Button
                   variant="secondary"
                   className="!min-h-[32px] !px-2.5 !text-[11px]"
+                  disabled={isLeague && leagueRegClosed}
                   onClick={() => setHistoryModalOpen(true)}
                   icon={<History size={14} />}
                 >
@@ -1354,6 +1819,7 @@ export const TournamentDetailModal: React.FC<TournamentDetailModalProps> = ({
                 <Button
                   variant="secondary"
                   className="!min-h-[32px] !px-2.5 !text-[11px]"
+                  disabled={isLeague && leagueRegClosed}
                   onClick={() => setManualModalOpen(true)}
                   icon={<UserPlus size={14} />}
                 >
@@ -1362,6 +1828,12 @@ export const TournamentDetailModal: React.FC<TournamentDetailModalProps> = ({
               </div>
             )}
           </div>
+
+          {isLeague && (isOrganizerOwner || isAdmin) && isRegistration && leagueRegClosed && (
+            <p className="text-[11px] text-dark-muted px-1">
+              Pendaftaran liga ditutup — buka kembali pendaftaran untuk menambah peserta baru.
+            </p>
+          )}
 
           {loadingPlayers ? (
             <p className="text-caption text-dark-muted text-center py-4">Memuat daftar peserta...</p>
@@ -1544,9 +2016,9 @@ export const TournamentDetailModal: React.FC<TournamentDetailModalProps> = ({
               Mulai Turnamen ({acceptedPlayers.length} Peserta)
             </Button>
             {isLeague ? (
-              leagueStartBlockers && !leagueStartBlockers.canStart ? (
+              leagueStartBlockers.length > 0 ? (
                 <div className="mt-2 flex flex-col gap-1.5">
-                  {leagueStartBlockers.blockers.map((blocker) => (
+                  {leagueStartBlockers.map((blocker) => (
                     <div
                       key={blocker.code}
                       className="p-2.5 rounded-btn bg-status-yellow/10 border border-status-yellow/30 text-[11px] text-status-yellow flex items-start gap-2"
@@ -1555,6 +2027,25 @@ export const TournamentDetailModal: React.FC<TournamentDetailModalProps> = ({
                       <span>{blocker.message}</span>
                     </div>
                   ))}
+                  {hasIncompleteDecksBlocker && (
+                    <Button
+                      variant="secondary"
+                      fullWidth
+                      className="!min-h-[34px] !text-[11px]"
+                      onClick={handleCopyMissingDecksReminder}
+                      icon={
+                        copiedMissingDecks ? (
+                          <Check size={13} className="text-status-green" />
+                        ) : (
+                          <Copy size={13} />
+                        )
+                      }
+                    >
+                      {copiedMissingDecks
+                        ? 'Daftar Pengingat Disalin!'
+                        : 'Salin Daftar Belum Isi Deck'}
+                    </Button>
+                  )}
                 </div>
               ) : null
             ) : (
@@ -1826,14 +2317,17 @@ export const TournamentDetailModal: React.FC<TournamentDetailModalProps> = ({
                       Jumlah Peserta Accepted Saat Ini: <strong className="text-status-green">{acceptedPlayers.length} orang</strong>
                     </div>
                     <div>
-                      Ronde Swiss Otomatis: <strong className="text-accent font-mono">{calculatedRoundsPreview} Ronde</strong>
+                      {isLeague && leagueRoundMode === 'manual'
+                        ? 'Jumlah Ronde Terencana (Manual):'
+                        : 'Ronde Swiss Otomatis:'}{' '}
+                      <strong className="text-accent font-mono">{effectiveRoundsPreview} Ronde</strong>
                     </div>
                   </div>
 
-                  {isLeague && leagueStartValidation && !leagueStartValidation.canStart && (
+                  {isLeague && leagueStartBlockers.length > 0 && (
                     <div className="p-2.5 rounded-btn bg-status-red/10 border border-status-red/30 text-caption text-status-red flex items-start gap-2">
                       <AlertCircle size={16} className="flex-shrink-0 mt-0.5" />
-                      <span>{leagueStartValidation.errorMessage}</span>
+                      <span>{leagueStartBlockers.map((b) => b.message).join(' ')}</span>
                     </div>
                   )}
 
@@ -1871,16 +2365,18 @@ export const TournamentDetailModal: React.FC<TournamentDetailModalProps> = ({
                         Jumlah Peserta Accepted: <strong className="text-dark-text">{acceptedPlayers.length} orang</strong>
                       </div>
                       <div>
-                        Jumlah Ronde Swiss Otomatis:{' '}
-                        <strong className="text-accent font-mono text-body">{calculatedRoundsPreview} Ronde</strong>
+                        {isLeague && leagueRoundMode === 'manual'
+                          ? 'Jumlah Ronde Terencana (Manual):'
+                          : 'Jumlah Ronde Swiss Otomatis:'}{' '}
+                        <strong className="text-accent font-mono text-body">{effectiveRoundsPreview} Ronde</strong>
                       </div>
                       <div>Format: <strong className="text-dark-text">{tournament.format}</strong></div>
                     </div>
 
-                    {isLeague && leagueStartValidation && !leagueStartValidation.canStart && (
+                    {isLeague && leagueStartBlockers.length > 0 && (
                       <div className="p-2.5 rounded-btn bg-status-red/10 border border-status-red/30 text-caption text-status-red flex items-start gap-2">
                         <AlertCircle size={16} className="flex-shrink-0 mt-0.5" />
-                        <span>{leagueStartValidation.errorMessage}</span>
+                        <span>{leagueStartBlockers.map((b) => b.message).join(' ')}</span>
                       </div>
                     )}
 
@@ -1901,7 +2397,7 @@ export const TournamentDetailModal: React.FC<TournamentDetailModalProps> = ({
                       onClick={handleConfirmStartTournament}
                       icon={<Play size={18} />}
                     >
-                      Mulai Sekarang ({calculatedRoundsPreview} Ronde)
+                      Mulai Sekarang ({effectiveRoundsPreview} Ronde)
                     </Button>
                     <Button
                       variant="secondary"
@@ -2275,6 +2771,133 @@ export const TournamentDetailModal: React.FC<TournamentDetailModalProps> = ({
           if (!playerActionLoading) setCancelLeagueConfirmOpen(false);
         }}
       />
+
+      {/* ConfirmSheet Tutup Pendaftaran Liga Secara Manual */}
+      <ConfirmSheet
+        isOpen={closeConfirmOpen}
+        title="Tutup Pendaftaran Liga?"
+        message={`Pendaftaran untuk ${tournament.name} akan ditutup dan kode undangan aktif akan dinonaktifkan sehingga peserta baru tidak dapat mendaftar. Anda masih dapat membukanya kembali sebelum liga dimulai.`}
+        confirmLabel="Ya, Tutup Pendaftaran"
+        cancelLabel="Batal"
+        variant="danger"
+        isLoading={closingActionLoading}
+        zIndexClass="z-[60]"
+        onConfirm={handleCloseRegistrationConfirm}
+        onCancel={() => {
+          if (!closingActionLoading) setCloseConfirmOpen(false);
+        }}
+      />
+
+      {/* BottomSheet Ubah Waktu Penutupan Otomatis */}
+      <BottomSheet
+        isOpen={scheduleSheetOpen}
+        onClose={() => {
+          if (!scheduleSaving) setScheduleSheetOpen(false);
+        }}
+        closeDisabled={scheduleSaving}
+        title="Ubah Waktu Penutupan Pendaftaran"
+        zIndexClass="z-[60]"
+      >
+        <form onSubmit={handleSaveSchedule} className="flex flex-col gap-3 py-1">
+          <div className="flex flex-col gap-1">
+            <label className="text-caption font-medium text-dark-text">
+              Tanggal &amp; Jam Penutupan Otomatis
+            </label>
+            <input
+              type="datetime-local"
+              value={scheduleDateTimeInput}
+              min={formatEpochToLocalDateTimeInput(Date.now() + 60000)}
+              disabled={scheduleSaving}
+              onChange={(e) => {
+                setScheduleDateTimeInput(e.target.value);
+                if (scheduleError) setScheduleError('');
+              }}
+              className="w-full min-h-[42px] px-2.5 bg-dark-surface border border-dark-border rounded-btn text-caption text-dark-text focus:outline-none focus:border-accent"
+            />
+            <p className="text-[11px] text-dark-muted">
+              Pilih waktu di masa depan (maksimal 365 hari dari sekarang).
+            </p>
+          </div>
+          {scheduleError && (
+            <p className="text-caption text-status-red">{scheduleError}</p>
+          )}
+          <div className="flex flex-col gap-2 mt-1">
+            <Button variant="primary" fullWidth type="submit" isLoading={scheduleSaving}>
+              Simpan Jadwal Penutupan
+            </Button>
+            {tournament.registrationClosesAt && (
+              <Button
+                variant="secondary"
+                fullWidth
+                type="button"
+                disabled={scheduleSaving}
+                onClick={handleClearSchedule}
+              >
+                Hapus Jadwal Penutupan
+              </Button>
+            )}
+            <Button
+              variant="secondary"
+              fullWidth
+              type="button"
+              disabled={scheduleSaving}
+              onClick={() => setScheduleSheetOpen(false)}
+            >
+              Batal
+            </Button>
+          </div>
+        </form>
+      </BottomSheet>
+
+      {/* BottomSheet Buka Kembali Pendaftaran Liga */}
+      <BottomSheet
+        isOpen={reopenSheetOpen}
+        onClose={() => {
+          if (!reopenSaving) setReopenSheetOpen(false);
+        }}
+        closeDisabled={reopenSaving}
+        title="Buka Kembali Pendaftaran Liga"
+        zIndexClass="z-[60]"
+      >
+        <form onSubmit={handleConfirmReopen} className="flex flex-col gap-3 py-1">
+          <div className="p-2.5 rounded-btn bg-accent/10 border border-accent/20 text-caption text-accent">
+            Membuka kembali pendaftaran akan membuat kode undangan &amp; QR baru (kode lama tetap nonaktif). Jika sebelumnya Anda menetapkan jumlah ronde manual, jumlah ronde tersebut akan direset.
+          </div>
+          <div className="flex flex-col gap-1">
+            <label className="text-caption font-medium text-dark-text">
+              Batas Waktu Penutupan Baru
+            </label>
+            <input
+              type="datetime-local"
+              value={reopenDateTimeInput}
+              min={formatEpochToLocalDateTimeInput(Date.now() + 60000)}
+              disabled={reopenSaving}
+              onChange={(e) => {
+                setReopenDateTimeInput(e.target.value);
+                if (reopenError) setReopenError('');
+              }}
+              className="w-full min-h-[42px] px-2.5 bg-dark-surface border border-dark-border rounded-btn text-caption text-dark-text focus:outline-none focus:border-accent"
+            />
+          </div>
+          {reopenError && (
+            <p className="text-caption text-status-red">{reopenError}</p>
+          )}
+          <div className="flex flex-col gap-2 mt-1">
+            <Button variant="primary" fullWidth type="submit" isLoading={reopenSaving}>
+              Buka Kembali &amp; Buat Kode Baru
+            </Button>
+            <Button
+              variant="secondary"
+              fullWidth
+              type="button"
+              disabled={reopenSaving}
+              onClick={() => setReopenSheetOpen(false)}
+            >
+              Batal
+            </Button>
+          </div>
+        </form>
+      </BottomSheet>
     </BottomSheet>
   );
 };

@@ -6,6 +6,7 @@ import {
   setDoc,
   updateDoc,
   deleteDoc,
+  deleteField,
   query,
   where,
   orderBy,
@@ -13,7 +14,18 @@ import {
   writeBatch
 } from 'firebase/firestore';
 import { db } from '../firebaseConfig';
-import { Tournament, TournamentFormat, TournamentPlayer, PlayerStatus, Participation, TournamentType, TournamentSeason, LeagueDeckCount } from '../types';
+import {
+  Tournament,
+  TournamentFormat,
+  TournamentPlayer,
+  PlayerStatus,
+  Participation,
+  TournamentType,
+  TournamentSeason,
+  LeagueDeckCount,
+  LeagueRoundMode,
+  LeagueInvite,
+} from '../types';
 import { calculateSwissRounds, generateJoinCode } from '../utils/swissLogic';
 import { recordAuditLog } from './authService';
 import { executeCascadeTournamentDeletion } from './tournamentCleanupService';
@@ -37,9 +49,19 @@ import {
   HistoryPlayerCandidate,
   preparePlayersToAdd
 } from '../utils/playerHistoryImportLogic';
-import { getLeagueDeckCount, validateLeagueStartRequirements } from '../utils/leagueDeckLogic';
+import {
+  formatIndonesianDateTime,
+  getLeagueRoundMode,
+  getLeagueStartBlockers,
+  isRegistrationClosed,
+  resolveLeagueStartTotalRounds,
+  validateClosingTime,
+  validatePlannedRounds,
+} from '../utils/leagueRegistrationLogic';
 import {
   createLeagueInviteForTournament,
+  deactivateActiveLeagueInvites,
+  regenerateLeagueInviteCode,
   syncLeagueInvitesMetadata
 } from './leagueInviteService';
 import { getAllTournamentLeagueDecks } from './leagueDeckService';
@@ -52,6 +74,8 @@ export interface CreateTournamentParams {
   format: TournamentFormat;
   type?: TournamentType;
   deckCount?: LeagueDeckCount;
+  roundMode?: LeagueRoundMode;
+  registrationClosesAt?: number | null;
   season?: TournamentSeason;
   organizerId?: string;
 }
@@ -135,10 +159,25 @@ export async function createTournament(
     };
   }
 
+  const now = Date.now();
+  let validatedClosesAt: number | undefined;
+  if (
+    isLeague &&
+    params.registrationClosesAt !== undefined &&
+    params.registrationClosesAt !== null
+  ) {
+    const closingCheck = validateClosingTime(params.registrationClosesAt, now);
+    if (!closingCheck.valid || closingCheck.value === undefined) {
+      throw new Error(
+        closingCheck.error || 'Waktu penutupan pendaftaran tidak valid.'
+      );
+    }
+    validatedClosesAt = closingCheck.value;
+  }
+
   const joinCode = generateJoinCode();
   const tournamentsCol = collection(db, 'tournaments');
   const newDocRef = doc(tournamentsCol);
-  const now = Date.now();
 
   const tournamentData: Tournament = {
     id: newDocRef.id,
@@ -151,6 +190,12 @@ export async function createTournament(
           type: 'league' as const,
           season: validatedSeason,
           deckCount: (params.deckCount === 1 ? 1 : 2) as LeagueDeckCount,
+          roundMode: (params.roundMode === 'manual'
+            ? 'manual'
+            : 'auto') as LeagueRoundMode,
+          ...(validatedClosesAt !== undefined
+            ? { registrationClosesAt: validatedClosesAt }
+            : {}),
         }
       : {}),
     status: 'registration',
@@ -235,7 +280,14 @@ export async function updateTournamentDetails(
   }
 
   const tournamentRef = doc(db, 'tournaments', currentTournament.id);
-  await updateDoc(tournamentRef, plan.updates);
+  const firestoreUpdates: Record<string, any> = { ...plan.updates };
+  if (plan.updates.registrationClosesAt === null) {
+    firestoreUpdates.registrationClosesAt = deleteField();
+  }
+  if (plan.needsClearPlannedRounds) {
+    firestoreUpdates.plannedRounds = deleteField();
+  }
+  await updateDoc(tournamentRef, firestoreUpdates);
 
   let syncedParticipationsCount = 0;
   if (
@@ -292,11 +344,19 @@ export async function updateTournamentDetails(
     currentTournament.id
   );
 
+  const nextTournament: Tournament = {
+    ...currentTournament,
+    ...plan.updates,
+  };
+  if (plan.updates.registrationClosesAt === null) {
+    delete nextTournament.registrationClosesAt;
+  }
+  if (plan.needsClearPlannedRounds) {
+    delete nextTournament.plannedRounds;
+  }
+
   return {
-    updatedTournament: {
-      ...currentTournament,
-      ...plan.updates,
-    },
+    updatedTournament: nextTournament,
     changes: plan.changes,
     syncedParticipationsCount,
   };
@@ -502,11 +562,253 @@ export async function acceptAllWaitingPlayers(
 }
 
 /**
+ * Organizer menutup pendaftaran Turnamen Liga secara manual:
+ * - Set `registrationClosed = true` dan `registrationClosedAt = now`
+ * - Nonaktifkan kode undangan aktif melalui `toggleLeagueInviteActive`
+ * - Catat audit log `LEAGUE_REGISTRATION_CLOSED`
+ */
+export async function closeLeagueRegistration(
+  tournament: Pick<Tournament, 'id'>,
+  actor: { uid: string; name: string }
+): Promise<Tournament> {
+  const tournamentRef = doc(db, 'tournaments', tournament.id);
+  const snap = await getDoc(tournamentRef);
+  if (!snap.exists()) {
+    throw new Error('Turnamen liga tidak ditemukan.');
+  }
+  const fresh = { ...(snap.data() as Tournament), id: snap.id };
+  if (!isLeagueTournament(fresh)) {
+    throw new Error('Penutupan pendaftaran hanya berlaku untuk Turnamen Liga.');
+  }
+  if (fresh.status !== 'registration') {
+    throw new Error('Turnamen liga sudah dimulai atau selesai.');
+  }
+
+  const now = Date.now();
+  const closedAt =
+    fresh.registrationClosed && fresh.registrationClosedAt
+      ? fresh.registrationClosedAt
+      : now;
+
+  await updateDoc(tournamentRef, {
+    registrationClosed: true,
+    registrationClosedAt: closedAt,
+  });
+
+  await deactivateActiveLeagueInvites(fresh.id, fresh.organizerId, actor);
+
+  await recordAuditLog(
+    actor.uid,
+    actor.name,
+    'LEAGUE_REGISTRATION_CLOSED',
+    `tournaments/${fresh.id}`,
+    'Dibuka',
+    'Ditutup oleh organizer',
+    fresh.id
+  );
+
+  return {
+    ...fresh,
+    registrationClosed: true,
+    registrationClosedAt: closedAt,
+  };
+}
+
+/**
+ * Organizer membuka kembali pendaftaran Turnamen Liga (saat status masih 'registration'):
+ * - Validasi `newClosesAt` dengan `validateClosingTime`
+ * - Buat ulang kode undangan (kode lama nonaktif, kode baru aktif sehingga QR ikut berubah)
+ * - Set `registrationClosed = false`, `registrationClosesAt = newClosesAt`, hapus `plannedRounds` & `registrationClosedAt`
+ * - Catat audit log `LEAGUE_REGISTRATION_REOPENED`
+ */
+export async function reopenLeagueRegistration(
+  tournament: Pick<Tournament, 'id'>,
+  newClosesAt: number,
+  actor: { uid: string; name: string }
+): Promise<{ updatedTournament: Tournament; newInvite: LeagueInvite }> {
+  const now = Date.now();
+  const closingCheck = validateClosingTime(newClosesAt, now);
+  if (!closingCheck.valid || closingCheck.value === undefined) {
+    throw new Error(
+      closingCheck.error || 'Waktu penutupan pendaftaran baru tidak valid.'
+    );
+  }
+
+  const tournamentRef = doc(db, 'tournaments', tournament.id);
+  const snap = await getDoc(tournamentRef);
+  if (!snap.exists()) {
+    throw new Error('Turnamen liga tidak ditemukan.');
+  }
+  const fresh = { ...(snap.data() as Tournament), id: snap.id };
+  if (!isLeagueTournament(fresh)) {
+    throw new Error('Pembukaan kembali hanya berlaku untuk Turnamen Liga.');
+  }
+  if (fresh.status !== 'registration') {
+    throw new Error(
+      'Pendaftaran hanya dapat dibuka kembali saat turnamen masih berstatus pendaftaran.'
+    );
+  }
+
+  const newInvite = await regenerateLeagueInviteCode(fresh, actor);
+
+  await updateDoc(tournamentRef, {
+    registrationClosed: false,
+    registrationClosesAt: closingCheck.value,
+    plannedRounds: deleteField(),
+    registrationClosedAt: deleteField(),
+  });
+
+  await recordAuditLog(
+    actor.uid,
+    actor.name,
+    'LEAGUE_REGISTRATION_REOPENED',
+    `tournaments/${fresh.id}`,
+    'Ditutup',
+    `Dibuka kembali hingga ${formatIndonesianDateTime(closingCheck.value)} (kode baru: ${newInvite.code})`,
+    fresh.id
+  );
+
+  const updatedTournament: Tournament = {
+    ...fresh,
+    registrationClosed: false,
+    registrationClosesAt: closingCheck.value,
+  };
+  delete updatedTournament.plannedRounds;
+  delete updatedTournament.registrationClosedAt;
+
+  return { updatedTournament, newInvite };
+}
+
+/**
+ * Organizer mengubah atau menghapus jadwal penutupan pendaftaran saat pendaftaran masih terbuka.
+ */
+export async function updateRegistrationSchedule(
+  tournament: Pick<Tournament, 'id'>,
+  closesAt: number | null,
+  actor: { uid: string; name: string }
+): Promise<Tournament> {
+  const now = Date.now();
+  const tournamentRef = doc(db, 'tournaments', tournament.id);
+  const snap = await getDoc(tournamentRef);
+  if (!snap.exists()) {
+    throw new Error('Turnamen liga tidak ditemukan.');
+  }
+  const fresh = { ...(snap.data() as Tournament), id: snap.id };
+  if (!isLeagueTournament(fresh)) {
+    throw new Error('Jadwal penutupan hanya berlaku untuk Turnamen Liga.');
+  }
+  if (fresh.status !== 'registration') {
+    throw new Error('Turnamen liga sudah dimulai atau selesai.');
+  }
+  if (isRegistrationClosed(fresh, now)) {
+    throw new Error(
+      'Pendaftaran liga sudah ditutup. Gunakan "Buka Kembali" untuk mengatur jadwal baru.'
+    );
+  }
+
+  let validatedMs: number | null = null;
+  if (closesAt !== null) {
+    const check = validateClosingTime(closesAt, now);
+    if (!check.valid || check.value === undefined) {
+      throw new Error(check.error || 'Waktu penutupan pendaftaran tidak valid.');
+    }
+    validatedMs = check.value;
+  }
+
+  await updateDoc(tournamentRef, {
+    registrationClosesAt: validatedMs !== null ? validatedMs : deleteField(),
+  });
+
+  const oldLabel = fresh.registrationClosesAt
+    ? formatIndonesianDateTime(fresh.registrationClosesAt)
+    : 'Tidak dijadwalkan';
+  const newLabel =
+    validatedMs !== null
+      ? formatIndonesianDateTime(validatedMs)
+      : 'Tidak dijadwalkan';
+
+  await recordAuditLog(
+    actor.uid,
+    actor.name,
+    'LEAGUE_REGISTRATION_SCHEDULE_UPDATED',
+    `tournaments/${fresh.id}`,
+    oldLabel,
+    newLabel,
+    fresh.id
+  );
+
+  const updated: Tournament = { ...fresh };
+  if (validatedMs !== null) {
+    updated.registrationClosesAt = validatedMs;
+  } else {
+    delete updated.registrationClosesAt;
+  }
+  return updated;
+}
+
+/**
+ * Organizer menetapkan jumlah ronde terencana pada liga mode manual setelah pendaftaran ditutup.
+ */
+export async function setPlannedRounds(
+  tournament: Pick<Tournament, 'id'>,
+  n: number,
+  actor: { uid: string; name: string }
+): Promise<Tournament> {
+  const now = Date.now();
+  const tournamentRef = doc(db, 'tournaments', tournament.id);
+  const snap = await getDoc(tournamentRef);
+  if (!snap.exists()) {
+    throw new Error('Turnamen liga tidak ditemukan.');
+  }
+  const fresh = { ...(snap.data() as Tournament), id: snap.id };
+  if (!isLeagueTournament(fresh)) {
+    throw new Error('Pengaturan jumlah ronde hanya berlaku untuk Turnamen Liga.');
+  }
+  if (fresh.status !== 'registration') {
+    throw new Error('Jumlah ronde tidak dapat diubah setelah turnamen dimulai.');
+  }
+  if (getLeagueRoundMode(fresh) !== 'manual') {
+    throw new Error('Jumlah ronde manual hanya dapat diatur pada mode ronde Manual.');
+  }
+  if (!isRegistrationClosed(fresh, now)) {
+    throw new Error(
+      'Tutup pendaftaran terlebih dahulu sebelum menetapkan jumlah ronde.'
+    );
+  }
+
+  const players = await getTournamentPlayers(fresh.id);
+  const acceptedCount = players.filter((p) => p.status === 'accepted').length;
+  const check = validatePlannedRounds(n, acceptedCount);
+  if (!check.valid || check.value === undefined) {
+    throw new Error(check.error || 'Jumlah ronde tidak valid.');
+  }
+
+  await updateDoc(tournamentRef, {
+    plannedRounds: check.value,
+  });
+
+  await recordAuditLog(
+    actor.uid,
+    actor.name,
+    'LEAGUE_ROUNDS_PLANNED',
+    `tournaments/${fresh.id}`,
+    fresh.plannedRounds ? `${fresh.plannedRounds} ronde` : null,
+    `${check.value} ronde (${acceptedCount} peserta)`,
+    fresh.id
+  );
+
+  return {
+    ...fresh,
+    plannedRounds: check.value,
+  };
+}
+
+/**
  * Organizer memulai turnamen:
- * - Reguler: minimal 3 peserta berstatus 'accepted'
- * - Liga: minimal 4 peserta berstatus 'accepted'
- * - Format terkunci
- * - Jumlah ronde otomatis dihitung: max(3, ceil(log2(jumlah pemain)))
+ * - Reguler: minimal 3 peserta berstatus 'accepted', totalRounds otomatis
+ * - Liga: membaca data turnamen, peserta, dan deck segar dari Firestore; menolak bila getLeagueStartBlockers tidak kosong
+ *   - Mode auto: totalRounds = calculateSwissRounds(accepted), menutup pendaftaran & menonaktifkan kode undangan
+ *   - Mode manual: totalRounds = plannedRounds (wajib sudah diisi dan valid)
  * - Status turnamen menjadi 'running'
  */
 export async function startTournament(
@@ -517,50 +819,67 @@ export async function startTournament(
 ): Promise<{ totalRounds: number }> {
   const tournamentRef = doc(db, 'tournaments', tid);
   const tourneySnap = await getDoc(tournamentRef);
-  const tourneyData = tourneySnap.exists()
-    ? (tourneySnap.data() as Tournament)
-    : null;
-  const resolvedType: TournamentType = tourneyData
-    ? (tourneyData.type === 'league' ? 'league' : 'regular')
-    : tournamentType === 'league'
-    ? 'league'
-    : 'regular';
-
-  const minParticipants = getMinParticipantsToStart(resolvedType);
-  if (acceptedCount < minParticipants) {
-    throw new Error(
-      `Minimal ${minParticipants} peserta accepted diperlukan untuk memulai turnamen${resolvedType === 'league' ? ' Liga' : ''}.`
-    );
+  if (!tourneySnap.exists()) {
+    throw new Error('Turnamen tidak ditemukan.');
+  }
+  const tourneyData: Tournament = {
+    ...(tourneySnap.data() as Tournament),
+    id: tourneySnap.id,
+  };
+  if (tourneyData.status !== 'registration') {
+    throw new Error('Turnamen sudah dimulai atau selesai.');
   }
 
+  const resolvedType: TournamentType = isLeagueTournament(tourneyData)
+    ? 'league'
+    : tournamentType === 'league' && !tourneyData.type
+    ? 'regular'
+    : 'regular';
+
+  const now = Date.now();
+  let totalRounds: number;
+
   if (resolvedType === 'league') {
-    const deckCount = getLeagueDeckCount(tourneyData);
     const [players, decksMap] = await Promise.all([
       getTournamentPlayers(tid),
       getAllTournamentLeagueDecks(tid),
     ]);
-    const leagueStartCheck = validateLeagueStartRequirements(
-      players,
-      decksMap,
-      deckCount
-    );
-    if (!leagueStartCheck.canStart) {
+    const acceptedPlayers = players.filter((p) => p.status === 'accepted');
+    const blockers = getLeagueStartBlockers(tourneyData, players, decksMap, now);
+    if (blockers.length > 0) {
+      throw new Error(blockers.map((b) => b.message).join(' '));
+    }
+
+    totalRounds = resolveLeagueStartTotalRounds(tourneyData, acceptedPlayers.length);
+
+    await updateDoc(tournamentRef, {
+      status: 'running',
+      currentRound: 1,
+      totalRounds,
+      startedAt: now,
+      ...(tourneyData.registrationClosed
+        ? {}
+        : { registrationClosed: true, registrationClosedAt: now }),
+    });
+
+    await deactivateActiveLeagueInvites(tid, tourneyData.organizerId, organizer);
+  } else {
+    const minParticipants = getMinParticipantsToStart(resolvedType);
+    if (acceptedCount < minParticipants) {
       throw new Error(
-        leagueStartCheck.errorMessage ||
-          `Seluruh peserta Liga harus melengkapi ${deckCount} deck valid sebelum turnamen dimulai.`
+        `Minimal ${minParticipants} peserta accepted diperlukan untuk memulai turnamen.`
       );
     }
+
+    totalRounds = calculateSwissRounds(acceptedCount);
+
+    await updateDoc(tournamentRef, {
+      status: 'running',
+      currentRound: 1,
+      totalRounds,
+      startedAt: now,
+    });
   }
-
-  const totalRounds = calculateSwissRounds(acceptedCount);
-  const now = Date.now();
-
-  await updateDoc(tournamentRef, {
-    status: 'running',
-    currentRound: 1,
-    totalRounds,
-    startedAt: now,
-  });
 
   await recordAuditLog(
     organizer.uid,
@@ -568,7 +887,8 @@ export async function startTournament(
     'TOURNAMENT_STARTED',
     `tournaments/${tid}`,
     'registration',
-    `running (${totalRounds} ronde)`
+    `running (${totalRounds} ronde)`,
+    tid
   );
 
   return { totalRounds };

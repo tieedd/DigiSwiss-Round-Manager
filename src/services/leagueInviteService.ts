@@ -14,6 +14,7 @@ import { db } from '../firebaseConfig';
 import type { LeagueInvite, Tournament, TournamentPlayer } from '../types';
 import { recordAuditLog } from './authService';
 import { formatSeasonLabel } from '../utils/seasonLogic';
+import { isRegistrationClosed } from '../utils/leagueRegistrationLogic';
 import {
   LEAGUE_INVITE_CLAIMS_VERSION,
   buildLeagueInviteClaimPayload,
@@ -230,6 +231,26 @@ export async function toggleLeagueInviteActive(
 }
 
 /**
+ * Menonaktifkan seluruh kode undangan liga yang sedang aktif melalui toggleLeagueInviteActive.
+ */
+export async function deactivateActiveLeagueInvites(
+  tournamentId: string,
+  organizerId: string,
+  actor: { uid: string; name: string }
+): Promise<string[]> {
+  const { invites } = await getLeagueInvitesForTournament(tournamentId, organizerId);
+  const activeInvites = invites.filter((inv) => inv.active === true);
+  const deactivatedCodes: string[] = [];
+
+  for (const inv of activeInvites) {
+    await toggleLeagueInviteActive(inv.code, false, tournamentId, actor);
+    deactivatedCodes.push(inv.code);
+  }
+
+  return deactivatedCodes;
+}
+
+/**
  * Menyinkronkan nama liga & label season pada dokumen leagueInvites saat metadata turnamen diedit.
  */
 export async function syncLeagueInvitesMetadata(
@@ -328,6 +349,7 @@ export async function lookupLeagueInviteForPlayer(
     invite,
     tournament,
     existingPlayer,
+    now: Date.now(),
   });
 
   return {
@@ -354,6 +376,21 @@ export async function registerPlayerWithLeagueInvite(
   const cleanCode = normalizeLeagueInviteInput(inviteCode);
   if (!isValidLeagueInviteCodeFormat(cleanCode)) {
     throw new Error('Kode undangan liga tidak valid.');
+  }
+
+  const tourneySnap = await getDoc(doc(db, 'tournaments', tournamentId));
+  if (!tourneySnap.exists()) {
+    throw new Error('Turnamen liga tidak ditemukan.');
+  }
+  const freshTournament = {
+    ...(tourneySnap.data() as Tournament),
+    id: tourneySnap.id,
+  };
+  if (
+    freshTournament.status !== 'registration' ||
+    isRegistrationClosed(freshTournament, Date.now())
+  ) {
+    throw new Error('Pendaftaran liga sudah ditutup.');
   }
 
   const playerRef = doc(db, 'tournaments', tournamentId, 'players', player.uid);

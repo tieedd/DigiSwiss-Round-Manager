@@ -16,6 +16,10 @@ import {
 import { formatSeasonLabel } from '../../utils/seasonLogic';
 import { getLeagueDeckCount } from '../../utils/leagueDeckLogic';
 import {
+  formatRegistrationCountdown,
+  isRegistrationClosed,
+} from '../../utils/leagueRegistrationLogic';
+import {
   isQrGalleryPickerSupportedNative,
   isQrScannerSupportedNative,
   pickQrImageNative,
@@ -35,6 +39,7 @@ import {
   Search,
   QrCode,
   Image as ImageIcon,
+  Clock,
 } from 'lucide-react';
 
 interface LeagueInviteJoinSheetProps {
@@ -59,6 +64,7 @@ export const LeagueInviteJoinSheet: React.FC<LeagueInviteJoinSheetProps> = ({
   const [lookupError, setLookupError] = useState('');
   const [lookupResult, setLookupResult] =
     useState<LeagueInviteLookupResult | null>(null);
+  const [nowMs, setNowMs] = useState(() => Date.now());
 
   const canScanCamera = isQrScannerSupportedNative();
   const canPickGallery = isQrGalleryPickerSupportedNative();
@@ -71,7 +77,14 @@ export const LeagueInviteJoinSheet: React.FC<LeagueInviteJoinSheetProps> = ({
       setQrLoading(null);
       setLookupError('');
       setLookupResult(null);
+      setNowMs(Date.now());
     }
+  }, [isOpen]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const timer = setInterval(() => setNowMs(Date.now()), 30000);
+    return () => clearInterval(timer);
   }, [isOpen]);
 
   const normalizedPreview = normalizeLeagueInviteInput(rawInput);
@@ -340,25 +353,50 @@ export const LeagueInviteJoinSheet: React.FC<LeagueInviteJoinSheetProps> = ({
               </span>
             </div>
 
-            <div className="p-2 rounded bg-status-green/10 border border-status-green/30 text-[11px] text-status-green">
-              Undangan valid! Anda akan langsung diterima dan diminta mengisi{' '}
-              {getLeagueDeckCount(lookupResult.tournament) === 1
-                ? 'deck liga'
-                : '2 deck liga'}
-              .
-            </div>
+            {(() => {
+              const previewClosed = isRegistrationClosed(lookupResult.tournament, nowMs);
+              const countdownText = formatRegistrationCountdown(
+                lookupResult.tournament,
+                nowMs
+              );
 
-            <Button
-              variant="primary"
-              fullWidth
-              type="button"
-              isLoading={joining}
-              disabled={joining}
-              onClick={handleConfirmJoin}
-              icon={<UserCheck size={17} />}
-            >
-              Daftar
-            </Button>
+              return (
+                <>
+                  <div
+                    className={`p-2 rounded border text-[11px] flex items-center gap-1.5 ${
+                      previewClosed
+                        ? 'bg-status-red/10 border-status-red/30 text-status-red'
+                        : 'bg-dark-surface border-dark-border text-dark-muted'
+                    }`}
+                  >
+                    <Clock size={12} className="flex-shrink-0 text-accent" />
+                    <span className="font-medium">{countdownText}</span>
+                  </div>
+
+                  {!previewClosed && (
+                    <div className="p-2 rounded bg-status-green/10 border border-status-green/30 text-[11px] text-status-green">
+                      Undangan valid! Anda akan langsung diterima dan diminta mengisi{' '}
+                      {getLeagueDeckCount(lookupResult.tournament) === 1
+                        ? 'deck liga'
+                        : '2 deck liga'}
+                      .
+                    </div>
+                  )}
+
+                  <Button
+                    variant="primary"
+                    fullWidth
+                    type="button"
+                    isLoading={joining}
+                    disabled={joining || previewClosed}
+                    onClick={handleConfirmJoin}
+                    icon={<UserCheck size={17} />}
+                  >
+                    {previewClosed ? 'Pendaftaran Ditutup' : 'Daftar'}
+                  </Button>
+                </>
+              );
+            })()}
           </Card>
         )}
 
